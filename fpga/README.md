@@ -77,13 +77,21 @@ The host's I/O must be 3.3 V. `demo.run(link)` is the first check.
 The Analog Discovery 3 can be the host instead, from a PC, with
 `firmware/ad3_host.py`: DIO 0 to JA1, DIO 1 to JA2, DIO 2 to JA3, DIO 3 to JB1,
 and ground. `python firmware/ad3_host.py` runs the self-test; `--uart` then
-starts `uart_tx` on `out4`. The AD3's SPI function needed two adjustments,
+leaves engine 0 sending "hello" on `out4` without the host. The AD3's SPI function needed two adjustments,
 both found on the board: at 1 MHz and below it reads the chip's data a bit
 late (the chip changes it shortly after each rising edge, as section 2.1 of
 the specification allows), so the link runs at 4 MHz; and it returns the last
 few bits of each call as 0, so the link sends one bit per SPI word with seven
 padding bits at the end, which the chip discards as an unfinished byte.
 `--sweep`, `--mosi` and `--diag` are the checks used to find these.
+
+`python firmware/ad3_host.py --all` loads four checks that keep running with
+no host (`firmware/hw_checks.py`, also run in simulation by
+`test_hardware_checks`): a UART line echo (in on JA4, out on JB7), an I2C
+target at address 0x42 (AR6 SCL, AR7 SDA, pull-ups needed), a 60-byte
+Ethernet frame sent over and over (JB9, JB10), and an SPI controller sending
+"SPI!" at 1 MHz (AR0 CS, AR1 MOSI, AR3 SCK). The script prints the expected
+bytes for each.
 
 ## Protocol checks with the Analog Discovery 3
 
@@ -107,8 +115,10 @@ UART, SPI, I2C and Manchester codes, among others [2].
 - The Vivado build meets timing at 60 MHz on the XC7Z020 (checked in the
   reports in `fpga/build/`).
 - On the board (19 Nov 2026): the bitstream loads and the self-test passes
-  with the Analog Discovery 3 as the host. The protocol programs have not
-  been tried yet.
+  with the Analog Discovery 3 as the host. A UART transmitter on engine 0
+  (`ad3_host.py --uart`) sends "hello" at 115200 baud, decoded correctly by
+  the WaveForms logic analyser's UART interpreter. The other protocol
+  programs have not been tried yet.
 
 ## References
 

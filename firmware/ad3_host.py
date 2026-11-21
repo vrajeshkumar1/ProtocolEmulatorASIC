@@ -17,8 +17,12 @@ since only one program can hold the device. Wiring:
 From the top of the repository:
 
     python firmware/ad3_host.py            self-test
-    python firmware/ad3_host.py --uart     then leave uart_tx sending on
-                                           out4 (JB7) for the logic analyser
+    python firmware/ad3_host.py --uart     then leave engine 0 sending "hello"
+                                           on out4 (JB7) over and over, for the
+                                           logic analyser
+    python firmware/ad3_host.py --all      then leave UART echo, I2C target,
+                                           Ethernet and SPI checks running on
+                                           the four engines (firmware/hw_checks.py)
     python firmware/ad3_host.py --diag     raw bytes of an ID read, and a
                                            check of host select on LED 2
 
@@ -125,6 +129,28 @@ class AD3Link:
         self.dwf.FDwfDeviceClose(self.hdwf)
 
 
+# Sends the 7 bytes at byte 1000 of the memory block ("hello\r\n") over and
+# over with no help from the host, so the AD3 can be released to WaveForms.
+# The same bit timing as programs/uart_tx.s, with each byte taken by ldm
+# instead of pull.
+UART_LOOP = """
+.define TX out4
+.define MSG 1000
+start:  set r1, MSG       side 1
+        set r2, 6         side 1
+next:   ldm r3, [r1]      side 1
+        mov osr, r3       side 1 [2]
+        add r1, r1, 1     side 1 [1]
+        nop               side 0 [7]
+bit:    out pin TX, 1
+        jmp !osre, bit         [6]
+        jmp r2--, next    side 1
+        set r4, 60        side 1
+gap:    jmp r4--, gap     side 1 [15]  ; about 1 ms high, longer than a frame,
+        jmp start         side 1       ; so a receiver that starts mid-byte resyncs
+"""
+
+
 def diagnose(link):
     """Raw bytes of an ID read at two clock rates, then host select held low
     for three seconds so the PYNQ's LED 2 can be checked."""
@@ -215,19 +241,43 @@ def main():
         print("ID read: %s (expect .. .. .. 4A 01 00 00)" % " ".join("%02X" % b for b in raw))
         demo.selftest(chip, programs)
         print("link, sizes, engines and flags: ok")
+        if "--all" in sys.argv:
+            import zlib
+            import hw_checks
+            sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+            from pasm import assemble
+            root = os.path.dirname(HERE)
+            src = lambda n: open(os.path.join(root, "programs", n)).read()
+            hw_checks.start_all(chip, assemble, src("eth_tx.s"), src("i2c_target.s"))
+            print("all four engines running; the AD3 is free for WaveForms.")
+            print("  UART echo   in: JA4   out: JB7   115200 8N1, sends a line back after each line feed")
+            print("  I2C target  SCL: AR6  SDA: AR7   address 0x42, needs pull-ups;"
+                  " registers 0..15 hold %r" % bytes(hw_checks.I2C_MAP))
+            print("  Ethernet    TD+: JB9  TD-: JB10  one 60-byte frame over and over; after"
+                  " 55 x7 and D5 the line should carry, lowest bit of each byte first:")
+            exp = hw_checks.eth_expected()
+            for k in range(0, len(exp), 16):
+                print("              " + " ".join("%02X" % b for b in exp[k:k + 16]))
+            print("              (the last 4 bytes are the FCS, CRC32 0x%08X)" % zlib.crc32(bytes(hw_checks.ETH_FRAME)))
+            print("  SPI         CS: AR0  MOSI: AR1  SCK: AR3   mode 0, 1 MHz, %r every 0.2 ms" % bytes(hw_checks.SPI_MSG))
+            return
         if "--uart" in sys.argv:
+            sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+            from pasm import assemble
             chip.enable(0)
             chip.restart(1)
-            chip.load(0, programs["uart_tx"])
+            chip.load(0, assemble(UART_LOOP).words)
+            chip.write_memory(0, 1000, list(b"hello\r\n"))
             chip.configure(0, clkdiv=64, side0="out4")      # 115,385 baud at 60 MHz
+            from pe_host import ereg, prog
+            print("engine 0 settings read back: %s (expect 00 08 08 40 00 14 00)"
+                  % " ".join("%02X" % b for b in chip.read(ereg(0, 0), 7)))
+            print("message in memory: %r (expect b'hello\\r\\n')" % bytes(chip.read(prog(0) + 1000, 7)))
             chip.pins(out={4: 0})
             chip.start(0)
             chip.drive(out=[4])
-            for _ in range(20):
-                chip.push(0, list(b"hello\r\n"))
-                time.sleep(0.01)
-            print("uart_tx on out4 (JB7): 115200 baud, 8N1, \"hello\" sent 20 times;"
-                  " push more with the TX FIFO, or rerun")
+            print("engine 0 is sending \"hello\" on out4 (JB7) at 115200 baud, 8N1, about"
+                  " 600 times a second, until reset; the AD3 is free for WaveForms")
     finally:
         link.close()
 

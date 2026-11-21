@@ -727,6 +727,97 @@ async def test_micropython_driver(dut):
     assert (await bridge(usb_dev.packet)())[0] == [0x69, 0x00, 0x10]
 
 
+@cocotb.test()
+async def test_hardware_checks(dut):
+    """firmware/hw_checks.py, the four checks run on the FPGA build with the
+    Analog Discovery: a UART line echo, an I2C target, a repeating Ethernet
+    frame and a repeating SPI message, all four engines at once, loaded
+    through the board's host driver. UART and SPI run faster than on the
+    board to keep the simulation short."""
+    import os
+    import sys
+    import host as host_module
+    from cocotb._bridge import bridge, resume
+    from models import uart_receive, uart_send
+    sys.path.insert(0, os.path.join(host_module.ROOT, "firmware"))
+    sys.path.insert(0, os.path.join(host_module.ROOT, "tools"))
+    import hw_checks
+    import pe_host
+    from pasm import assemble
+
+    w, h = await start(dut)
+    w.set_in(3, 1)                                   # UART line idle
+
+    class SimLink:
+        def __init__(self):
+            self.begin = resume(h._begin)
+            self.end = resume(h._end)
+            self.byte = resume(h._byte)
+
+        def xfer(self, data):
+            return bytearray(self.byte(v) for v in data)
+
+    root = host_module.ROOT
+    eth_src = open(os.path.join(root, "programs", "eth_tx.s")).read()
+    i2c_src = open(os.path.join(root, "programs", "i2c_target.s")).read()
+    chip = pe_host.Chip(SimLink())
+    await bridge(hw_checks.start_all)(chip, assemble, eth_src, i2c_src,
+                                      uart_clkdiv=3, spi_clkdiv=0)
+
+    # Ethernet: two frames in a row, both exact
+    for _ in range(2):
+        data, _ = decode_10base_t(await capture_10base_t(w))
+        assert data == hw_checks.eth_expected()
+
+    # SPI: one message, CS low around it, sampled on the rising clock edge
+    io = lambda n: w.io(n)
+    while io(0) == 0:
+        await RisingEdge(dut.clk)
+    while io(0) == 1:
+        await RisingEdge(dut.clk)
+    bits, last = [], 0
+    while io(0) == 0:
+        sck = io(3)
+        if sck and not last:
+            bits.append(io(1))
+        last = sck
+        await RisingEdge(dut.clk)
+    got = [int("".join(map(str, bits[8 * k:8 * k + 8])), 2) for k in range(len(bits) // 8)]
+    assert got == hw_checks.SPI_MSG and len(bits) == 32
+
+    # UART: a line in, the same line back
+    line = list(b"hello\n")
+    bit = 8 * 4
+    echo = []
+    rx = cocotb.start_soon(uart_receive(w, 4, len(line), bit, echo))
+    for b in line:
+        await uart_send(w, 3, b, bit)
+    await rx
+    assert echo == line
+
+    # I2C target: read the preset map, write a register, read it back
+    c = I2CControllerModel(w, half_clocks=75)
+    await c.start()
+    assert await c.write(hw_checks.I2C_ADDRESS << 1)
+    assert await c.write(0)
+    await c.start()
+    assert await c.write((hw_checks.I2C_ADDRESS << 1) | 1)
+    got = [await c.read(ack=(i < 15)) for i in range(16)]
+    await c.stop()
+    assert got == hw_checks.I2C_MAP
+    await c.start()
+    assert await c.write(hw_checks.I2C_ADDRESS << 1)
+    assert await c.write(5)
+    assert await c.write(0x99)
+    await c.start()
+    assert await c.write(hw_checks.I2C_ADDRESS << 1)
+    assert await c.write(5)
+    await c.start()
+    assert await c.write((hw_checks.I2C_ADDRESS << 1) | 1)
+    assert await c.read(ack=False) == 0x99
+    await c.stop()
+
+
 # ------------------------------------------------------ flags, attention
 
 @cocotb.test()
