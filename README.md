@@ -11,9 +11,7 @@ protocol. UART, SPI, I2C, a low-speed USB device and a 10BASE-T Ethernet
 transmitter are written as programs; none of them is built into the hardware.
 `docs/writeup.md` describes the design and how it was verified.
 
-Note that the current commit is a mostly AI authored draft intended to iterate
-over some design choices.
-
+Note that this file is an AI generated readme file for ME(Vrajesh), and it just happens that the file organization shows this here, and I haven't gotten around to fixing it all up by the current commit. You likely would want to prefer to read the writeup in the docs folder.
 ## Status
 
 | Part | State |
