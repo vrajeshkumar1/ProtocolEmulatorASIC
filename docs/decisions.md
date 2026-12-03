@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated 18 November 2026. Each entry says what was decided and why, so the
+Last updated 2 December 2026. Each entry says what was decided and why, so the
 reasoning does not have to be reconstructed later.
 
 ## Settled
@@ -380,6 +380,16 @@ end-of-frame check. On paper this fits; it has not been written or
 simulated, and how much of the margin the jitter of a real cable uses has not
 been checked against the standard. The line also needs a receiver outside the
 chip (transformer and comparator).
+
+## FPGA bring-up (19 Nov 2026)
+
+| Finding or decision | Reason or evidence |
+|---|---|
+| The Analog Discovery 3 is the host for the FPGA build (`firmware/ad3_host.py`), through the WaveForms SDK's SPI functions | Fewer cables than a separate MicroPython board, and the same instrument then watches the protocols |
+| The AD3's SPI link runs at 4 MHz | A sweep of ID reads (20 at each rate) came back one bit late every time at 500 kHz and below, sometimes at 1 MHz, and never at 2 or 4 MHz. The chip changes its data bit up to 5 chip clocks after each rising clock edge (spec section 2.1); the AD3 evidently samples later in the bit at low rates |
+| Each transfer is sent one bit per SPI word, with seven padding bits at the end | Reads of known registers returned the first 3 or 4 bits of the last byte of each call and zeros after them, at both 2 and 4 MHz, while values written arrived intact. The padding absorbs the loss, and the chip discards an unfinished byte, so it writes nothing and takes nothing from a FIFO |
+| Test programs that send continuously leave an idle gap longer than a frame | A UART receiver started in the middle of a stream with 4-bit gaps locked onto a wrong start bit and decoded the same wrong bytes every time; with a 1 ms gap it decodes correctly |
+| Checks that keep running with no host (`firmware/hw_checks.py`) | Only one program can hold the AD3 at a time, so the host script loads the checks and then releases the instrument to WaveForms |
 
 ## Open questions the probe build answered
 

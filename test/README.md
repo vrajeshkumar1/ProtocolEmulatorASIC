@@ -6,7 +6,7 @@ Verilog. Derived from the Tiny Tapeout template's sample testbench.
 | File | What it is |
 |---|---|
 | `tb.v` | The whole chip plus the wires outside it |
-| `test.py` | Whole-chip tests (20). They reach the design only through its pins, so they also run on the gate-level netlist. A test that needs a register or data-memory value has the program send it through the RX FIFO (`report()` in `host.py`), as a program on the real chip would. `test_micropython_driver` runs the board's host driver (`../firmware/pe_host.py`) against the design, through cocotb's bridge between blocking code and the simulation |
+| `test.py` | Whole-chip tests (21). They reach the design only through its pins, so they also run on the gate-level netlist. A test that needs a register or data-memory value has the program send it through the RX FIFO (`report()` in `host.py`), as a program on the real chip would. `test_micropython_driver` runs the board's host driver (`../firmware/pe_host.py`) against the design, through cocotb's bridge between blocking code and the simulation; `test_hardware_checks` runs the four checks of `../firmware/hw_checks.py` on all four engines at once |
 | `host.py` | Model of the host: an SPI controller that speaks the host link of `docs/spec.md`, part 2, with helpers to load programs and settings |
 | `models.py` | Models of the other end of the wire: UART, SPI target, I2C target and controller, a low-speed USB host, and a 10BASE-T receiver that checks the line timing and decodes frames |
 | `engine/` | Tests of one engine on its own, with direct access in place of the host link (`python test/engine/run.py`) |

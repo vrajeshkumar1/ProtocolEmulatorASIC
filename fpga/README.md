@@ -77,8 +77,8 @@ The host's I/O must be 3.3 V. `demo.run(link)` is the first check.
 The Analog Discovery 3 can be the host instead, from a PC, with
 `firmware/ad3_host.py`: DIO 0 to JA1, DIO 1 to JA2, DIO 2 to JA3, DIO 3 to JB1,
 and ground. `python firmware/ad3_host.py` runs the self-test; `--uart` then
-leaves engine 0 sending "hello" on `out4` without the host. The AD3's SPI function needed two adjustments,
-both found on the board: at 1 MHz and below it reads the chip's data a bit
+leaves engine 0 sending "hello" on `out4` without the host. The AD3's SPI
+function needed two adjustments, both found on the board: at 1 MHz and below it reads the chip's data a bit
 late (the chip changes it shortly after each rising edge, as section 2.1 of
 the specification allows), so the link runs at 4 MHz; and it returns the last
 few bits of each call as 0, so the link sends one bit per SPI word with seven
@@ -109,7 +109,7 @@ UART, SPI, I2C and Manchester codes, among others [2].
 
 ## Status
 
-- `python fpga/sim_fpga_sources.py` runs all 20 whole-chip tests in Icarus
+- `python fpga/sim_fpga_sources.py` runs all 21 whole-chip tests in Icarus
   Verilog on the FPGA source set (the stand-ins for the memory blocks and
   latches, with the rest of `src/`); they pass.
 - The Vivado build meets timing at 60 MHz on the XC7Z020 (checked in the
@@ -117,8 +117,8 @@ UART, SPI, I2C and Manchester codes, among others [2].
 - On the board (19 Nov 2026): the bitstream loads and the self-test passes
   with the Analog Discovery 3 as the host. A UART transmitter on engine 0
   (`ad3_host.py --uart`) sends "hello" at 115200 baud, decoded correctly by
-  the WaveForms logic analyser's UART interpreter. The other protocol
-  programs have not been tried yet.
+  the WaveForms logic analyser's UART interpreter. The four checks of
+  `--all` had not been tried on the board at the last update (2 Dec 2026).
 
 ## References
 

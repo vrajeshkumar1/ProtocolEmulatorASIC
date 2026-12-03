@@ -2,28 +2,53 @@
 
 # ProtocolEmulatorASIC
 
-A programmable protocol emulator for the Jane Street protocol emulator ASIC
-competition, targeting an 8x4 Tiny Tapeout tile on IHP CMOS5L.
+A programmable protocol emulator ASIC: four small processors ("engines") that
+speak serial protocols in software, designed for the Jane Street protocol
+emulator ASIC competition on an 8x4 Tiny Tapeout tile in IHP CMOS5L (130 nm).
 
-The chip holds four small processors ("engines"). Each runs a short program
-that reads pins, writes pins and counts time precisely enough to speak a serial
-protocol. UART, SPI, I2C, a low-speed USB device and a 10BASE-T Ethernet
-transmitter are written as programs; none of them is built into the hardware.
-`docs/writeup.md` describes the design and how it was verified.
+Every instruction takes a fixed number of clock ticks, so a program is also a
+timing diagram, and the line coding of a protocol (bit timing, start and stop
+conditions, bit stuffing, NRZI or Manchester coding) is done in instructions
+rather than in protocol-specific hardware. UART, SPI, I2C, a low-speed USB
+device and a 10BASE-T Ethernet transmitter are written as programs; none of
+them is built into the hardware. Four protocols can run at once, one per
+engine.
 
-Note that this file is an AI generated readme file for ME(Vrajesh), and it just happens that the file organization shows this here, and I haven't gotten around to fixing it all up by the current commit. You likely would want to prefer to read the writeup in the docs folder.
+**Start with [`docs/writeup.md`](docs/writeup.md)**: architecture, instruction
+set, programs, verification, physical design, hardware results and the use of
+AI tools, in one document.
+
+## Highlights
+
+- Custom 32-bit instruction set with tick-exact timing, side-set pin changes,
+  waits with timeouts, a configurable CRC unit and byte access to each
+  engine's own memory block; an assembler (`tools/pasm.py`) and seven
+  example programs from 5 to 232 instructions.
+- Low-speed USB device: clock recovery from the data transitions, NRZI, bit
+  stuffing, CRC16 and the handshake within the bus turnaround time, all in
+  instructions. 10BASE-T transmit: Manchester coding with every half-bit
+  change on the exact clock, and the frame check sequence in the CRC unit.
+- Verification at five levels: 19 single-engine tests, 21 whole-chip tests
+  through the pins against bus models (UART, SPI, I2C, USB host, 10BASE-T
+  receiver), the same tests on the gate-level netlist of the layout and on
+  the FPGA sources, and checks on an FPGA board with an Analog Discovery 3.
+- Layout passes routing, antenna, DRC and LVS; 60 MHz at the typical and fast
+  corners. Getting four engines and four memory blocks to route took a series
+  of measured changes, recorded in `docs/writeup.md`, section 6.
+
 ## Status
 
 | Part | State |
 |---|---|
-| Specification (`docs/spec.md`) | v0.5; all three parts implemented |
+| Specification (`docs/spec.md`) | v0.5, implemented |
 | Assembler (`tools/pasm.py`) | Working |
 | Engine (`src/pe_engine.sv`) | Passes 19 simulation tests |
-| Host interface and four-engine top level (`src/project.sv`, `pe_spi.sv`, `pe_regs.sv`, `pe_pins.sv`) | Passes 20 whole-chip simulation tests, at RTL and on the gate-level netlist of the layout |
-| Example programs (`programs/`) | UART, SPI, I2C, low-speed USB device and 10BASE-T transmit, each run in simulation against a model of the other end; four protocols at once |
-| Layout | Passes routing, antenna, DRC and LVS; timing met at 60 MHz at the typical and fast corners, about 47.5 MHz at the slow corner (`docs/writeup.md`, section 6). Hardened locally; the GDS is in `local_build/` |
-| Host software (`firmware/`) | MicroPython driver, tested against the RTL; not yet run on a board |
-| FPGA build for the PYNQ-Z2 (`fpga/`) | Sources pass the whole-chip tests in simulation; not yet built in Vivado |
+| Whole chip (`src/project.sv`, `pe_spi.sv`, `pe_regs.sv`, `pe_pins.sv`) | Passes 21 whole-chip simulation tests, at RTL and on the gate-level netlist of the layout |
+| Example programs (`programs/`) | UART, SPI, I2C, low-speed USB device and 10BASE-T transmit, each run in simulation against a model of the other end |
+| Layout | Passes routing, antenna, DRC and LVS; timing met at 60 MHz at the typical and fast corners, about 47.5 MHz at the slow corner (`docs/writeup.md`, section 6.3). Hardened locally; the GDS is in `local_build/` |
+| Host software (`firmware/`) | Driver tested against the RTL; on the FPGA board through an Analog Discovery 3 |
+| FPGA build for the PYNQ-Z2 (`fpga/`) | Meets 60 MHz; host link, self-test and UART transmit checked on the board |
+| UVM testbench | In progress |
 
 ## Layout of the repository
 
@@ -32,10 +57,10 @@ Note that this file is an AI generated readme file for ME(Vrajesh), and it just 
 | `docs/writeup.md` | Design and verification write-up for the competition |
 | `docs/spec.md` | Instruction set, host interface, pins |
 | `docs/decisions.md` | What was decided, what is deferred, what is still open |
-| `docs/ai_usage.md` | Which files an AI tool wrote and how they were checked |
+| `docs/ai_usage.md` | Which parts an AI tool wrote and how each was checked |
 | `docs/info.md` | Tiny Tapeout datasheet page |
 | `programs/` | Example protocol programs |
-| `firmware/` | Host software: MicroPython driver for the demo board's RP2350 or another board |
+| `firmware/` | Host software: driver for the demo board's RP2350 (MicroPython), other boards, or an Analog Discovery 3 from a PC |
 | `fpga/` | Build of the design for the PYNQ-Z2 FPGA board |
 | `tools/pasm.py` | Assembler |
 | `src/` | Hardware source and the layout configuration |

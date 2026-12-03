@@ -1,7 +1,7 @@
 # Programmable Protocol Emulator for IHP CMOS5L: Design and Verification
 
 Vrajesh Kumar. Entry to the Jane Street protocol emulator ASIC competition
-[1], [2]. Written 18 November 2026.
+[1], [2]. Written 18 November 2026; updated 2 December 2026.
 
 This document is the write-up the competition asks for: the architecture and
 instruction set in outline, the toolchain and example programs, the
@@ -25,6 +25,9 @@ host transfers.
 Programs written and simulated so far: UART transmit and receive, SPI
 controller, I2C controller and target, a low-speed USB device, and a 10BASE-T
 Ethernet transmitter. All four engines can run different protocols at once.
+The unchanged RTL also runs on an FPGA board (a PYNQ-Z2) at 60 MHz, where the
+host link, all four engines and a UART transmitter have been checked with
+test equipment (section 7).
 
 The layout, made with the Tiny Tapeout flow on an 8x4 tile, passes routing,
 antenna, DRC and LVS checks and meets timing at 60 MHz at the typical and
@@ -136,6 +139,8 @@ open-drain line is never pulled low at start-up.
 | `firmware/make_programs.py` | Assembles all of `programs/` into `firmware/programs.py`, a module of word lists and label tables that MicroPython can import |
 | `firmware/pe_host.py` | Host driver for MicroPython (and CPython): links for the demo board, for bit-banged pins and for a hardware SPI peripheral; register access; program loading; host-side helpers for the USB and Ethernet programs |
 | `firmware/demo.py` | First check on hardware: ID, size registers, a program on each engine, shared flags |
+| `firmware/ad3_host.py` | The host on a PC, through the digital pins of an Analog Discovery 3; used for the FPGA bring-up (section 7) |
+| `firmware/hw_checks.py` | Four protocol checks that run on all four engines at once with no host after loading, so that test equipment can watch them |
 | `fpga/` | Build of the same RTL for the PYNQ-Z2 (section 7) |
 
 ## 4. Example programs
@@ -179,27 +184,49 @@ The I2C target shows reuse across engines: it keeps its register map in the
 memory block, so it runs on engines with 4 bytes of data memory as well as on
 engine 3.
 
-Protocols the chip was not designed around can be written in the same way;
-none of the following has been written or simulated yet. The pieces exist in
-the instruction set for 1-Wire (open-drain pins, timed waits, CRC8 in the
-checksum unit), WS2812-style LED data (side-set with tick-exact delays),
-PS/2 (open-drain clock and data, parity by `mov`), and SD cards in SPI mode
-(the SPI program with CRC7 and CRC16 in the checksum unit).
+Protocols the chip was not designed around can be written in the same way.
+None of the following has been written or simulated; each was checked on
+paper against the instruction set and the timing rules:
+
+| Protocol | What makes it fit |
+|---|---|
+| 1-Wire | Open-drain pins, timed waits, CRC8 in the checksum unit |
+| WS2812-style LED data | Side-set with tick-exact delays (24 and 51 ticks for the two pulse widths) |
+| PS/2 | Open-drain clock and data, parity by `mov` |
+| SD cards in SPI mode | The SPI program with CRC7 and CRC16 in the checksum unit |
+| CAN, up to 1 Mbit/s | 60 ticks per bit; resynchronisation on edges with a timed `wait change`, as in the USB program; bit stuffing in instructions; CRC15 in the checksum unit; an external transceiver |
+| HDLC | One `wait` on the external clock per bit, zero-bit insertion as in USB, the CCITT CRC in the checksum unit |
+| SpaceWire at 10 Mbit/s | One `wait change` on the data and strobe pins per bit (6 clocks); 10 Mbit/s is also the rate the standard uses to start a link; LVDS transceivers outside the chip |
+| JTAG and SWD controllers | Bit-banged clock and data on bidirectional pins |
+| Ethernet receive | The timing analysis in `docs/decisions.md`: about one clock of margin either side |
+
+The limit is data rate rather than line timing. Every engine works from its
+own FIFOs (8 or 16 bytes) and memory block (1 or 2 KB), and the host link
+moves at most about 0.9 MB/s (SPI at 7.5 MHz). Bursts run at full line rate
+from on-chip buffers, as the Ethernet transmitter does with a frame of up to
+1,514 bytes, but a sustained stream faster than the host link (back-to-back
+10 Mbit/s Ethernet frames, or video with a frame buffer) cannot be fed
+through it. The engines can read eight pins in one instruction, so a faster
+source wired to spare input pins, such as the RP2350's own programmable I/O
+on the demo board, could feed an engine a few bits per tick with no change
+to the chip; no program for this has been written yet.
 
 ## 5. Verification
 
 ### 5.1 Approach
 
-Verification is done at four levels, all with cocotb [7] and Icarus Verilog.
+Verification is done at four levels in simulation, all with cocotb [7] and
+Icarus Verilog, and a fifth on an FPGA board.
 Every test that involves a protocol checks it against a model of the device
 at the other end of the wire, not against the engine's own expectations.
 
 | Level | What is tested | Tests |
 |---|---|---|
 | One engine | Each instruction, timing rule, FIFO behaviour, checksum mode and shifter variant, with direct access to the engine in place of the host link; the first five protocol programs against bus models | 19 (`test/engine/`) |
-| Whole chip, through its pins | The host link (formats, bursts, the borrowed pins, the lock bit, fast host clocks), registers, program loading, pin ownership and open-drain, flags and the attention line, illegal instructions, the per-engine units, every example program, four protocols at once, and the host driver of section 3 | 20 (`test/test.py`) |
-| Gate level | The whole-chip tests on the netlist of the hardened layout, with the IHP cell models | 20, passing |
-| FPGA source set | The whole-chip tests on the sources the FPGA build uses (flip-flop storage and block-RAM stand-ins in place of the latches and IHP blocks) | 20, passing |
+| Whole chip, through its pins | The host link (formats, bursts, the borrowed pins, the lock bit, fast host clocks), registers, program loading, pin ownership and open-drain, flags and the attention line, illegal instructions, the per-engine units, every example program, four protocols at once, the host driver of section 3, and the four hardware checks of section 7 | 21 (`test/test.py`) |
+| Gate level | The whole-chip tests on the netlist of the hardened layout, with the IHP cell models | 21, passing |
+| FPGA source set | The whole-chip tests on the sources the FPGA build uses (flip-flop storage and block-RAM stand-ins in place of the latches and IHP blocks) | 21, passing |
+| Hardware | The FPGA build on a PYNQ-Z2, with an Analog Discovery 3 as host and test equipment (section 7) | Host link, self-test, UART transmit |
 
 The whole-chip tests reach the design only through its pins, using a model of
 the SPI host whose clock is timed in nanoseconds rather than in chip clocks,
@@ -248,8 +275,10 @@ describe it.
 
 ### 5.3 What has not been verified
 
-- Nothing has run on hardware yet: neither the FPGA build (section 7) nor
-  the host driver on a board.
+- On hardware, only the host link, the self-test and UART transmit have been
+  checked so far (section 7). The other protocol programs have run only in
+  simulation, and nothing has run on the chip itself, which does not exist
+  yet.
 - The timing of the chip is verified only by the flow's static timing
   analysis at three corners (section 6.3); the I/O pads of CMOS5L have no
   characterised figures yet [2].
@@ -322,12 +351,41 @@ need different tick counts.
 `fpga/` builds the unchanged RTL for the PYNQ-Z2 (Zynq XC7Z020) at 60 MHz,
 with the design's pins on the two Pmod headers and the Arduino header [11].
 The latch storage and the IHP memory blocks are replaced by flip-flops and
-block RAM with the same ports; the whole-chip tests pass on that source set.
-A MicroPython board wired to the Pmod header is the host. The Analog
-Discovery 3 [12] is the other end of the protocols: its logic analyser
-decodes UART, SPI, I2C and Manchester code, and at 125 MS/s it samples a
-10 Mbit/s Manchester signal about six times per half bit. The Vivado build
-and the board tests had not been run when this was written.
+block RAM with the same ports; the whole-chip tests pass on that source set,
+and the Vivado build meets timing at 60 MHz.
+
+On the board, an Analog Discovery 3 [12] serves as both host and test
+equipment: `firmware/ad3_host.py` drives the host link from a PC through its
+digital pins, using the same driver and self-test that run on the demo
+board, and WaveForms' logic analyser watches the protocol pins. Results so
+far:
+
+- The chip's ID, the size and feature registers of all four engines, a
+  program run on each engine, and the shared flags all check out
+  (`demo.selftest()`).
+- A UART transmitter on engine 0 sends at 115,385 baud (8 ticks per bit,
+  `CLKDIV` 64), measured at 9 us per bit, and the logic analyser's UART
+  interpreter decodes the expected text.
+
+Bringing the link up found two properties of the Analog Discovery's SPI
+function, neither of them faults in the design. Below about 2 MHz it reads
+the chip's data bit late in the bit period, after the chip has moved to the
+next bit (the chip changes its data up to 5 chip clocks after each rising
+clock edge, which a mode 0 controller sampling on that edge tolerates), so
+the link runs at 4 MHz. It also returns the last few bits of each call as 0,
+so the link sends one bit per SPI word with seven padding bits after each
+transfer; the chip discards an unfinished byte, so the padding writes
+nothing. Both were found by sweeping the clock rate and by reading back
+known registers and written values (`--sweep`, `--mosi` and `--diag` in the
+script). A UART receiver on the analyser also showed that a receiver joining
+a continuous stream can lock onto a wrong start bit and stay there, so the
+test program leaves a 1 ms gap between messages.
+
+`firmware/hw_checks.py` loads four checks that keep running with no host,
+so that the analyser can be handed to WaveForms: a UART line echo, an I2C
+target, a repeating Ethernet frame and a repeating SPI message, one on each
+engine. The same function runs in simulation as `test_hardware_checks`. On
+the board these four had not been checked at the time of this update.
 
 On the demo board, the same driver runs on the RP2350 through the board's
 MicroPython SDK [13].
@@ -339,7 +397,7 @@ The competition allows AI tools and asks for a description of their use
 
 | Who | What |
 |---|---|
-| The author | Design decisions (accepting, changing or rejecting each proposal), the layout runs and their settings, board bring-up, the UVM testbench, review and edits |
+| The author | Design decisions (accepting, changing or rejecting each proposal), the layout runs and their settings, the FPGA build and board bring-up with the test equipment, the UVM testbench, review and edits |
 | Claude | Research into the process, cell library and flow; proposals for the architecture and instruction set; the specification, the RTL, the assembler, the example programs, the cocotb tests and bus models, the host driver, the FPGA build files; analysis of each layout run's reports; most of the documentation |
 
 `docs/ai_usage.md` lists each piece of AI-written work with how it was
