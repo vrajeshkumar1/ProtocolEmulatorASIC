@@ -1,12 +1,15 @@
 {
   "//": "LibreLane configuration. Base: the Tiny Tapeout CMOS5L template (Apache-2.0). Changes from the template are marked with a //<name> comment key next to them. See NOTICE.md for the origin of the memory-block settings.",
-  "//meta": "Adds one step after the power-grid generator: it runs the tile's Metal4 power stripes across the memory blocks so they are powered. The step is in librelane_plugin_jsasic_pdn.py and odb_stripes.py at the repository root.",
+  "//meta": "Adds one step after the power-grid generator: it runs the tile's Metal4 power stripes across the memory blocks so they are powered. The step is in librelane_plugin_jsasic_pdn.py and odb_stripes.py at the repository root. A second step, Project.CheckPowerGridAfterStripes, repeats the power-grid check after the stripes are extended, so the metrics show the grid as built rather than the generator's check from before the extension.",
   "meta": {
     "flow": "Classic",
     "substituting_steps": {
-      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes"
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "+Project.ExtendPowerStripes": "Project.CheckPowerGridAfterStripes"
     }
   },
+  "//fanout": "8, the library's default_max_fanout (sg13cmos5l_stdcell .lib files). LibreLane's IHP default is 10 (libs.tech/librelane config.tcl); base.sdc applies it with set_max_fanout, so the repair step built buffer trees with up to 10 loads per driver while sign-off STA checks against the library's 8. Baseline: 291 max-fanout violations, 152 of them from those trees (docs/decisions.md, 6 Dec 2026).",
+  "MAX_FANOUT_CONSTRAINT": 8,
   "PL_TARGET_DENSITY_PCT": 60,
   "//synth": "Synthesis recipe. The first four-engine run used DELAY 4 (not set here, so the flow's own default) and got 0.497 mm2 of cells including 9,559 buffers; AREA 0 gives 0.41 mm2 with almost none, and the tile has too little routing room for the larger netlist (three routing layers, of which only Metal3 runs left to right).",
   "SYNTH_STRATEGY": "AREA 0",

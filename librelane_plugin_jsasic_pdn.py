@@ -57,3 +57,46 @@ class ExtendPowerStripes(OdbpyStep):
         if self.config["EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER"]:
             cmd += ["--sram-array-every-other"]
         return cmd
+
+
+# A second step, written for this project (not from ihp-um-janestreet-prism):
+# the power-grid check again, after the stripes have been extended. The
+# generator's own check (OpenROAD.GeneratePDN) runs before
+# Project.ExtendPowerStripes, while the memory blocks' supply pins are not yet
+# reached by any stripe, so the violation count it leaves in the metrics is
+# stale. This step repeats the same check (OpenROAD check_power_grid, one
+# report per net) on the extended grid and overwrites the same metrics.
+# src/config.json inserts it after Project.ExtendPowerStripes.
+from librelane.steps.openroad import OpenROADStep, get_psm_error_count  # noqa: E402
+from librelane.common import aggregate_metrics  # noqa: E402
+from glob import glob  # noqa: E402
+
+
+@Step.factory.register()
+class CheckPowerGridAfterStripes(OpenROADStep):
+    id = "Project.CheckPowerGridAfterStripes"
+    name = "Power Grid Check After Stripe Extension"
+    outputs = []
+
+    def get_script_path(self):
+        return os.path.join(HERE, "check_power_grid.tcl")
+
+    def run(self, state_in, **kwargs):
+        views_updates, metrics_updates = super().run(state_in, **kwargs)
+        alerts = self.alerts or []
+        for report in glob(os.path.join(self.step_dir, "*-grid-errors.rpt")):
+            net = os.path.basename(report).split("-", maxsplit=1)[0]
+            no_terminals = any(
+                alert.code == "PSM-0025" and alert.message.startswith(net)
+                for alert in alerts
+            )
+            if no_terminals:
+                count = 1
+            else:
+                with open(report, encoding="utf8") as f:
+                    count = get_psm_error_count(f)
+            metrics_updates[f"design__power_grid_violation__count__net:{net}"] = count
+        return views_updates, aggregate_metrics(
+            metrics_updates,
+            {"design__power_grid_violation__count": (0, lambda x: sum(x))},
+        )

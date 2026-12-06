@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated 2 December 2026. Each entry says what was decided and why, so the
+Last updated 6 December 2026. Each entry says what was decided and why, so the
 reasoning does not have to be reconstructed later.
 
 ## Settled
@@ -380,6 +380,97 @@ end-of-frame check. On paper this fits; it has not been written or
 simulated, and how much of the margin the jitter of a real cable uses has not
 been checked against the standard. The line also needs a receiver outside the
 chip (transformer and comparator).
+
+## Slow-corner and electrical-violation work (from 6 Dec 2026)
+
+Aim: reduce the slow-corner setup failure and clear the max-fanout, max-slew
+and max-capacitance violations without changing any instruction's tick count
+(no register after the memory read). One change per hardening run, so each
+effect can be measured; the committed layout in `local_build/` stays the
+fallback until a run is better on every count and still clean on routing,
+antenna, DRC, LVS and hold.
+
+### Baseline
+
+The run committed in `local_build/` ("Run 1 to pass mostly"). Checked
+against `local_build/metrics.json` and the netlist on 6 Dec 2026:
+
+| Measure | Value |
+|---|---|
+| Setup, slow corner (1.08 V, 125 C) | WNS -4.36 ns, 786 failing paths |
+| Worst path | `u_mem2` A_DOUT (6.88 ns clock to data, output load 0.086 pF against a 0.064 pF limit) -> instruction-register bit -> four `buf_1` in series (about 3.1 ns, slews 0.6-1.0 ns) -> decode -> `u_mem2` address |
+| Delay cells | 2,049 `dlygate4sd3_1` in the netlist (the `hold_buffer` metric of 13 is only the repair's last batch); 135 of them on failing slow-corner setup paths |
+| Max fanout | 291 (152 in repair buffer trees, 128 at clock-tree leaves) |
+| Max slew, slow corner | 319 (81 on memory-block input pins; 238 on 42 long nets driven by x1 cells, mainly `prog_wdata` and the `bus_addr` decode) |
+| Max capacitance | 79 to 82 per corner (40 memory-block data outputs; 39 small drivers, mostly on `prog_wdata` and `bus_wdata`) |
+| Standard-cell area | 367,868 um2 |
+| Routing | Clean after 40 iterations; Metal3, the only horizontal signal layer, carries 51% of the wire |
+| Power-grid metric | 913,193, stale (see below) |
+| Static IR drop | Worst 0.63 mV with the flow's default supply points |
+
+### Planned runs
+
+| Run | Change | Motivating report line | Mechanism | Expected movement |
+|---|---|---|---|---|
+| 1 | `MAX_FANOUT_CONSTRAINT` 10 -> 8 | 152 max-fanout violations on buffer trees with 9 or 10 loads | `base.sdc` applies this value with `set_max_fanout`; the repair step after global placement builds buffer trees to it, while sign-off STA also applies the library's `default_max_fanout` of 8. Synthesis is unaffected: the `AREA 0` recipe only uses the limit when ABC buffering is on, and it is off | The 152 tree violations go; the 128 clock-tree leaves stay (CTS groups sinks by `CTS_SINK_CLUSTERING_SIZE`, not by this setting); a few hundred more buffers; slow-corner WNS within a few tenths of a nanosecond either way |
+| 2a | `RUN_POST_GRT_DESIGN_REPAIR` on | Slew and capacitance violations on long nets driven by x1 cells | Repeats slew, capacitance and fanout repair after global routing, when the wire lengths are known instead of estimated | Fewer slew and capacitance violations; more cells after placement, a routing risk |
+| 2b | `RUN_POST_GRT_RESIZER_TIMING` on | 786 failing slow-corner paths | Setup and hold repair again with global-routing parasitics | Some slow-corner WNS and TNS; more cells |
+| 3 | Buffer each memory data output next to the block; find why the instruction-register fanout tree uses only `buf_1` | A_DOUT load 0.086 pF against 0.064 pF; four `buf_1` in series on the worst path | To be worked out from OpenROAD's buffer selection before anything is changed | Removes the 40 data-output capacitance violations; less delay after the memory read |
+| 4 | Delay cells on setup-critical paths | 135 delay cells on failing slow-corner paths, 0.59-1.12 ns each | Remove, move to the short path's own branch, or use a smaller delay cell, each re-checked for fast-corner hold | Recovers up to about 1 ns on the paths concerned |
+| 5 | Write one byte per program-memory write using the memory's bit mask (`A_BM`), and remove the 24-bit `wbuf_q` assembly buffer | `prog_wdata` and `bus_wdata` dominate the slew and capacitance violations | The 32-bit broadcast becomes 8 bits; engine-side fetch, `ldm` and `stm` are untouched | Fewer long nets and their violations; fewer cells. RTL change: all 21 whole-chip tests and the gate-level run must pass unchanged |
+
+Run 1 also carries a measurement-only change, which does not alter the
+layout: the power-grid check repeated after the stripes are extended (below).
+
+### Power-grid check
+
+The 913,193 in the metrics is stale. LibreLane's own check runs inside
+`OpenROAD.GeneratePDN`, before `Project.ExtendPowerStripes` has run the
+stripes across the memory blocks, and it counts the blocks' supply pins as
+unconnected. A new flow step, `Project.CheckPowerGridAfterStripes`
+(`librelane_plugin_jsasic_pdn.py`, `check_power_grid.tcl`), repeats the same
+OpenROAD check after the extension and overwrites the same metrics. Run on
+the current design up to that step (6 Dec 2026): 913,193 before the
+extension, the same figure as the baseline, and 0 after it ("All shapes on
+net VPWR are connected", the same for VGND).
+
+### Metal fill and density
+
+Tiny Tapeout adds metal fill to the whole chip on its IHP SG13G2 shuttles:
+`fill/Makefile` in TinyTapeout/tinytapeout-ihp-26b runs the PDK's KLayout
+filler on the assembled chip and then checks density there. The precheck
+on a tile (tt-support-tools, `precheck/precheck.py`) runs IHP's main KLayout
+deck, which does not include the density rules; they are a separate runset
+(`rule_decks/density.drc`). No chip-level repository for a CMOS5L shuttle
+was found, so whether the same is done on the CMOS5L shuttle is unconfirmed;
+the Tiny Tapeout organisers would know.
+
+The tile against IHP's CMOS5L density runset (KLayout 0.28.16, the committed
+GDS, 6 Dec 2026):
+
+| Layer | Global density | Rule |
+|---|---|---|
+| Activ | 39.2% | 35-55%, passes |
+| GatPoly | 27.2% | at least 15%, passes |
+| Metal1 | 40.6% | 35-60%, passes |
+| Metal2 | 16.0% | at least 35%, fails (M2.j) |
+| Metal3 | 23.5% | at least 35%, fails (M3.j) |
+| Metal4 | 25.3% | at least 35%, fails (M4.j) |
+| TopMetal1 | 0% | at least 25%, fails (TM1.c); the tile does not use the layer |
+
+No 800 x 800 um window rule was reported. The failures are what fill is for,
+and the tile is not filled: fill adds capacitance to signal wires and is
+done at chip level on the IHP shuttles that have been published.
+
+### Supply locations for IR drop
+
+Not found for CMOS5L. On the published SG13G2 shuttles each tile is powered
+through its own power switch (tt-multiplexer `pg/ihp-sg13g2`) and tile power
+pins are on TopMetal1, while the CMOS5L tile's supply pins are its Metal4
+stripes (VPWR and VGND, full height), so the SG13G2 arrangement does not say
+where the CMOS5L chip grid meets them. No `VSRC_LOC_FILES` file was written.
+OpenROAD's IR-drop analysis is static; with the flow's default supply points
+it reports 0.63 mV worst drop.
 
 ## FPGA bring-up (19 Nov 2026)
 
