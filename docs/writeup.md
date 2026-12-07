@@ -1,411 +1,304 @@
-# Programmable Protocol Emulator for IHP CMOS5L: Design and Verification
+# Programmable Protocol Emulator for IHP CMOS5L
 
-Vrajesh Kumar. Entry to the Jane Street protocol emulator ASIC competition
-[1], [2]. Written 18 November 2026; updated 2 December 2026.
+Vrajesh Kumar's Entry to the Jane Street protocol emulator ASIC competition
+[1], [2].
 
-This document is the write-up the competition asks for: the architecture and
-instruction set in outline, the toolchain and example programs, the
-verification approach, the physical design, and the use of AI tools. The full
-instruction set and register map are in `docs/spec.md`; the reasoning behind
-individual choices, with measurements, is in `docs/decisions.md`; the record
-of AI use is in `docs/ai_usage.md`.
+This is the competition's requested write-up; it includes information on architecture
+and instruction set, software, example protocols, verification, physical design and the use of AI tools.
+The full instruction set and register map are in `docs/spec.md`, and the
+reasoning behind individual decisions, with the measurements that drove
+them(*cough* routing failed miserably ; also something from the reports about that probably *cough*),
+ is in `docs/decisions.md`.
 
-## 1. Summary
+## 1. Overview
 
-The chip contains four small processors, called engines, that run protocol
-programs from their own memory blocks. Every instruction takes a fixed number
-of clock ticks, so a program is also a timing diagram, and the line coding of
-a protocol (bit timing, start and stop conditions, bit stuffing, Manchester
-or NRZI coding) is done in instructions rather than in protocol-specific
-hardware. A host loads programs and exchanges data with the engines over SPI,
-using one dedicated pin and three pins it borrows only while it is talking to
-the chip; the engines have the other 23 pins, including those three outside
-host transfers.
+The chip is a set of four small processors (also referred to later as "cores", and "engines") built for
+bit-level I/O. Each core runs a program from its own memory block and
+drives its own pins. Every instruction takes a fixed, known number of clock
+ticks, and the line coding of a protocol (bit timing, start and stop conditions, bit stuffing, NRZI or
+Manchester coding, CRCs) is done by the program rather than by
+protocol-specific hardware (but some of the cores are strictly better for certain things - maybe I should call this revolutionary new idea a "performance core"? I have three different types so maybe I'll even throw in a "super core").
 
-Programs written and simulated so far: UART transmit and receive, SPI
-controller, I2C controller and target, a low-speed USB device, and a 10BASE-T
-Ethernet transmitter. All four engines can run different protocols at once.
-The unchanged RTL also runs on an FPGA board (a PYNQ-Z2) at 60 MHz, where the
-host link, all four engines and a UART transmitter have been checked with
-test equipment (section 7).
+Supporting a new protocol only requires a new program (great communication on my part to describe what a "Protocol Emulator" is so early in; you only had to check the repository titled that, go through the readme, have it point you to docs, and read some stuff here).
 
-The layout, made with the Tiny Tapeout flow on an 8x4 tile, passes routing,
-antenna, DRC and LVS checks and meets timing at 60 MHz at the typical and
-fast corners. The slow corner (1.08 V, 125 C) does not meet 60 MHz; there
-the limit is about 47.5 MHz (section 6.3).
+Programs have been written for UART, SPI, I2C (controller and target), a
+low-speed USB device and a 10BASE-T Ethernet transmitter, and four protocols
+can run at once, one per engine. A host, likely the RP2350 on the Tiny Tapeout demo
+board, loads programs and exchanges data with the engines over SPI.
+
+The design is laid out on an 8x4 Tiny Tapeout [3] tile in IHP's CMOS5L process
+and passes routing, antenna, DRC and LVS checks. It meets 60 MHz at the
+typical and fast timing corners but not at the slow corner (section 6). The
+same RTL (mostly, I'm not making a latch on an FPGA - there's no space to save) runs on an FPGA board, where the host link and a UART transmitter
+have been checked with test equipment (the rest have not been, mostly because turning on all the equipment and plugging in all the wires is not exactly riveting work, and I'm not lacking for the sort that, at least comparatively, is).
 
 ## 2. Architecture
 
-### 2.1 Overview
+### 2.1 Engines
 
-| Block | Contents |
-|---|---|
-| Engines 0 to 3 | Each: eight 16-bit registers, 8-bit input and output shift registers, a TX FIFO and an RX FIFO, a small data memory, test flags, and a program memory of its own (one IHP memory block) |
-| Shared flags | Eight one-bit flags that engines and the host set, clear and wait on |
-| Host interface | SPI target on `ui_in[0..2]` and `uo_out[0]`, a register file, and access to every engine's program memory and FIFOs |
-| Pin block | Per-pin owner selection, open-drain option, output flip-flops and two-stage input synchronisers |
+Each engine has eight 16-bit registers, 8-bit input and output shift
+registers, a transmit and a receive FIFO toward the host, a small data
+memory, and a program memory of its own: one IHP SRAM block, of which a
+program normally uses only a small part. Eight shared flags let the cores and
+the host signal each other.
 
-Engines differ in size, because four full-size engines could not be routed
-on the tile (section 6.2):
+The four engines run the same instruction set but are not the same size.
+Four full-size engines did not fit the tile's routing, so two were trimmed:
 
-| Engine | Program memory | FIFOs, each way | Data memory | Checksum unit | Shifts |
+| Engine | Program memory | FIFOs | Data memory | CRC unit | Shifter |
 |---|---|---|---|---|---|
-| 0, 1 | 256 words | 8 bytes | 4 bytes | no | one place |
+| 0, 1 | 256 words | 8 bytes | 4 bytes | no | single-bit |
 | 2 | 512 words | 8 bytes | 4 bytes | yes | 0 to 15 places |
 | 3 | 256 words | 16 bytes | 16 bytes | yes | 0 to 15 places |
 
-The instruction set is the same on all four. A program that fits an engine's
-sizes and units runs on any of them, and the host can read each engine's
-sizes and units from its `SIZES`, `DM_SIZE` and `FEATURES` registers.
+The host can read each engine's sizes and units from its registers, so a
+host program can check that an engine can run a given protocol before
+loading it.
 
 ### 2.2 Instruction set
 
-Instructions are 32 bits, one word of the memory block. Each has a 4-bit
-opcode, a condition (always, only if the test flag `T` is set, or only if it
-is clear), a delay of 0 to 15 extra ticks, and a side-set field that changes
-up to two pins on the instruction's first tick. Several ideas come from the
-programmable I/O block of the RP2040 [3]: side-set, input and output shift
-registers with automatic push and pull at a threshold, and a shift direction
-setting. The rest follows from the protocols on the competition's list:
+Instructions are 32 bits. Besides the opcode, each carries a condition (run
+always, or only if the test flag is set or clear), a delay of up to 15 extra
+ticks, and a side-set field that changes up to two pins on the instruction's
+first tick at no extra cost. Side-set, the shift registers with automatic
+push and pull, and the shift-direction setting are borrowed from the RP2040's
+programmable I/O block [4]. The rest was chosen for the protocols the
+competition names:
 
-- **Timing rules.** Every instruction that does not stall takes one tick plus
-  its delay, taken or not, skipped or not; `ldm` and `stm` take two. A stall
-  repeats on the next tick. These rules, with the fixed pin latencies of
-  section 2.4, are what make tick-exact protocol code possible.
-- **General registers and an ALU.** Eight 16-bit registers with add,
-  subtract, logic, shifts and compare, so that a program can count frame
-  lengths, hold a device address or compute a pointer.
-- **Waits with timeouts.** `wait` stalls on a pin level, on a change of
-  either of two pins, or on a shared flag, and can end after a number of
-  ticks held in a register, setting `T` to say which happened. Clock
-  recovery in the USB program is built from these.
-- **Checksum unit** (engines 2 and 3). A 32-bit shift register with a
-  host-set polynomial, width and direction, advanced by any one-bit `in` or
-  `out` that has its `feed` bit set. It covers the CRCs of USB, Ethernet,
-  SD cards, CAN, Modbus and 1-Wire.
-- **Byte access to the memory block.** `ldm` and `stm` read and write single
-  bytes of the engine's own memory block. Most programs use a small part of
-  the block, so the rest of it (1 KB, or 2 KB on engine 2, less the program)
-  serves as a data buffer with no extra storage: the I2C target keeps its
-  register map there and the Ethernet transmitter its frame.
-- **Data movement.** `mov` copies between registers, shift registers, all
-  eight pins of a group at once, the checksum, the wait-time counter, the
-  program counter (computed jumps) and the shared flags, optionally
-  inverting, bit-reversing or computing parity.
+- Timing is deterministic: an instruction takes one tick plus its delay
+  whether or not it is executed, and pin reads and writes have fixed
+  latencies. This is what makes tick-exact protocol code possible.
+- General-purpose registers and an ALU let a program count bytes, hold an
+  address or compute a pointer, which simpler I/O processors push to a CPU.
+- `wait` stalls on a pin level, on a change of either of two pins, or on a
+  flag, and can give up after a timeout held in a register. Clock recovery
+  in the USB program is built from timed waits.
+- A CRC unit (engines 2 and 3) with a programmable polynomial, width and bit
+  order is advanced by any one-bit shift. It covers the CRCs of USB,
+  Ethernet, CAN, SD cards, Modbus and 1-Wire.
+- `ldm` and `stm` access single bytes of the engine's own memory block, so
+  the unused part of the block serves as a data buffer. The I2C target keeps
+  its register map there and the Ethernet transmitter its frame.
 
-Every jump test reads stored bits only, so the jump decision never waits for
-the adder; this was chosen for timing (section 6.3).
+Jump conditions only test bits that are already stored, never the result
+being computed, which keeps the critical path short (section 6.3).
 
 ### 2.3 Host interface
 
-The host is the RP2350 on the Tiny Tapeout demo board, running MicroPython.
 The demo board's microcontroller has no private connection to the chip, so
-the host link has to come out of the 24 pins. Host select (`ui_in[0]`) is
-reserved; while it is high the SPI clock, data-in and data-out pins are
-ordinary protocol pins. While it is low, the engines keep running and see
-`in1` and `in2` frozen at their levels from before the transfer. A lock bit
-gives all 24 pins to the engines once setup is finished.
+the host link has to share the 24 I/O pins with the protocols. One input is
+reserved as host select. While it is high, the SPI clock and data pins are
+ordinary protocol pins; while it is low, the host owns them and the engines
+keep running, seeing those inputs frozen at their last levels. A lock bit
+can give all 24 pins to the engines once setup is finished.
 
-The SPI clock is sampled with the chip clock, not used as a clock, so the
-whole design has one clock domain. The SPI clock may be up to 1/8 of the
-chip clock (7.5 MHz). Writes and reads carry a 15-bit address; FIFO
-addresses do not advance, so a burst moves several FIFO bytes. A byte leaves
-an RX FIFO only after all eight bits have been clocked out, so a transfer
-that is cut short loses nothing.
-
-The host can write an engine's registers, data memory and program memory
-while the engine is stopped. It cannot read the registers or data memory
-back (that read path was removed to save cells, section 6.2); a program
-reports values through its RX FIFO instead.
+The SPI clock is sampled by the chip clock rather than used as a clock, so
+the whole design has a single clock domain, at the cost of limiting the SPI
+clock to one eighth of the chip clock. Transfers carry an address and can
+run as bursts; a byte leaves a receive FIFO only once all of its bits have
+been shifted out, so an interrupted transfer loses nothing. The host can
+write an engine's registers and memories while it is stopped. Reading them
+back was removed to save area, so programs report values through their
+receive FIFO.
 
 ### 2.4 Pins
 
-Each output and bidirectional pin has a two-bit owner field: only its owner
-engine can drive it, and an engine can read every pin. Every output passes
-through a flip-flop after the owner selection, so all pins change at the
-same delay after the clock edge whichever engine drives them, and every
-input passes through two flip-flops. An engine therefore writes a pin with
-one clock of latency and reads one with two, and these figures are part of
-the timing rules programs are written against. Bidirectional pins can be
-marked open-drain for I2C and similar buses. Pin drivers are switched on by
-the host only after the programs have set their idle levels, so an
-open-drain line is never pulled low at start-up.
+Any engine can read any pin, but each output belongs to one engine at a
+time, chosen by the host. Outputs are registered and inputs pass through a
+two-stage synchroniser, so every pin has the same latency whichever engine
+uses it. Bidirectional pins can be set to open-drain for I2C-style buses,
+and the host enables pin drivers only after the programs have set their
+idle levels.
 
-## 3. Toolchain
+## 3. Software
 
-| Tool | Purpose |
-|---|---|
-| `tools/pasm.py` | Assembler: labels, `.define`, `.org`, every operand form of the instruction set; prints words and label addresses |
-| `firmware/make_programs.py` | Assembles all of `programs/` into `firmware/programs.py`, a module of word lists and label tables that MicroPython can import |
-| `firmware/pe_host.py` | Host driver for MicroPython (and CPython): links for the demo board, for bit-banged pins and for a hardware SPI peripheral; register access; program loading; host-side helpers for the USB and Ethernet programs |
-| `firmware/demo.py` | First check on hardware: ID, size registers, a program on each engine, shared flags |
-| `firmware/ad3_host.py` | The host on a PC, through the digital pins of an Analog Discovery 3; used for the FPGA bring-up (section 7) |
-| `firmware/hw_checks.py` | Four protocol checks that run on all four engines at once with no host after loading, so that test equipment can watch them |
-| `fpga/` | Build of the same RTL for the PYNQ-Z2 (section 7) |
+- `tools/pasm.py`: the assembler, with labels and named constants.
+- `programs/`: the example protocol programs (section 4).
+- `firmware/pe_host.py`: the host driver. It runs under MicroPython on the
+  demo board's RP2350 or any other board, and under CPython on a PC, and
+  includes host-side helpers for the USB and Ethernet programs.
+- `firmware/ad3_host.py`: the same driver on a PC, using an Analog Discovery
+  3's digital pins as the SPI link; used for the FPGA bring-up.
+- `fpga/`: a build of the unchanged RTL for the PYNQ-Z2 FPGA board.
 
-## 4. Example programs
+## 4. Example protocols
 
-| Program | Words | Role | Timing at 60 MHz |
-|---|---|---|---|
-| `uart_tx.s` | 5 | UART transmitter | 8 ticks per bit; every edge on the exact tick |
-| `uart_rx.s` | 9 | UART receiver | 8 ticks per bit; accepts a sender 2% fast or slow |
-| `spi_controller.s` | 5 | SPI controller, mode 0, full duplex | 4 ticks per bit |
-| `i2c_controller.s` | 33 | I2C controller, commands from the host | 6 ticks per bit; 100 kHz at `CLKDIV` 99 |
-| `i2c_target.s` | 58 | I2C target with a 16-byte register map | One tick per clock; tested at 400 kHz |
-| `usb_ls_device.s` | 232 | Low-speed USB device (1.5 Mbit/s) | 40 ticks per bit; transmitted transitions on the exact tick; receives from a host 1.5% fast or slow (tested), 4.5% (measured) |
-| `eth_tx.s` | 129 | 10BASE-T transmitter | 6 ticks per bit; every half-bit change on the exact tick |
+| Program | Role | Notes |
+|---|---|---|
+| `uart_tx.s`, `uart_rx.s` | UART transmitter and receiver | The receiver tolerates a 2% baud-rate mismatch |
+| `spi_controller.s` | SPI controller, mode 0 | |
+| `i2c_controller.s`, `i2c_target.s` | I2C controller and target | The target runs at 400 kHz with a 16-byte register map |
+| `usb_ls_device.s` | Low-speed USB device | Engine 3; described below |
+| `eth_tx.s` | 10BASE-T transmitter | Engine 2; described below |
 
-The USB and Ethernet programs show how much of those protocols the engines
-do themselves, which the competition asks about [2].
+The USB device shows how much of a protocol an engine can do on its own. It
+recovers the bit clock from the data transitions, undoes NRZI coding and bit
+stuffing, checks the CRC of data packets, and answers within the bus
+turnaround time without involving the host: it acknowledges good data and
+answers IN tokens with either the packet the host has prepared or a NAK.
+When sending it adds the sync pattern, bit stuffing, NRZI coding, CRC and
+end-of-packet [5]. The host handles everything above packet level. Token
+CRCs are not checked, because the CRC unit holds one polynomial at a time.
 
-The USB device recovers the bit clock from the data transitions with three
-timed waits, undoes NRZI coding and bit stuffing, checks the CRC16 of data
-packets in the checksum unit, finds the end of packet, and answers within the
-bus turnaround time without the host: ACK to a good data packet, and to an
-IN token either the packet the host has prepared or NAK. When sending, it
-adds SYNC, bit stuffing, NRZI coding, the CRC16 and the end of packet [4].
-The host handles the protocol above packets (requests, descriptors, data
-toggles) through the RX and TX FIFOs and a shared flag. The CRC5 of tokens
-is not checked, because the checksum unit holds one polynomial at a time.
+The Ethernet transmitter takes a frame the host has written into engine 2's
+memory block, computes the frame check sequence in the CRC unit, and sends
+preamble, frame and FCS in Manchester code, followed by the end-of-frame
+pulse and periodic link pulses while idle [6], [7]. At 60 MHz a 10 Mbit/s
+bit is six clocks, so the bit loop is unrolled and every half-bit edge lands
+on its exact clock. Ethernet receive has not been written; working through
+the timing on paper, it fits with about one clock of margin.
 
-The Ethernet transmitter takes a frame that the host has written into the
-spare part of engine 2's 512-word block, computes the frame check sequence
-with the checksum unit, and sends preamble, delimiter, frame and FCS in
-Manchester code, then the end-of-frame idle pulse and, while idle, a link
-pulse every 16.4 ms [5], [6]. Its bit loop is unrolled over the eight bit
-positions of a byte and both values of each bit, so that every bit is
-exactly six ticks; the work of fetching the next byte is spread over the
-spare ticks of four of the eight bits. Ethernet receive was not written.
-Worked through on paper, a receive loop fits, with about one clock of timing
-margin either side of the window in which it must look at the line
-(`docs/decisions.md`).
+### 4.1 Other protocols
 
-The I2C target shows reuse across engines: it keeps its register map in the
-memory block, so it runs on engines with 4 bytes of data memory as well as on
-engine 3.
+The instruction set was checked on paper against several protocols that
+have not been written: 1-Wire, WS2812 LED data, PS/2, SD cards in SPI mode,
+CAN, HDLC, SpaceWire at its 10 Mbit/s start-up rate, and JTAG and SWD
+controllers. Each fits the timing rules and, where it needs a CRC, the CRC
+unit.
 
-Protocols the chip was not designed around can be written in the same way.
-None of the following has been written or simulated; each was checked on
-paper against the instruction set and the timing rules:
-
-| Protocol | What makes it fit |
-|---|---|
-| 1-Wire | Open-drain pins, timed waits, CRC8 in the checksum unit |
-| WS2812-style LED data | Side-set with tick-exact delays (24 and 51 ticks for the two pulse widths) |
-| PS/2 | Open-drain clock and data, parity by `mov` |
-| SD cards in SPI mode | The SPI program with CRC7 and CRC16 in the checksum unit |
-| CAN, up to 1 Mbit/s | 60 ticks per bit; resynchronisation on edges with a timed `wait change`, as in the USB program; bit stuffing in instructions; CRC15 in the checksum unit; an external transceiver |
-| HDLC | One `wait` on the external clock per bit, zero-bit insertion as in USB, the CCITT CRC in the checksum unit |
-| SpaceWire at 10 Mbit/s | One `wait change` on the data and strobe pins per bit (6 clocks); 10 Mbit/s is also the rate the standard uses to start a link; LVDS transceivers outside the chip |
-| JTAG and SWD controllers | Bit-banged clock and data on bidirectional pins |
-| Ethernet receive | The timing analysis in `docs/decisions.md`: about one clock of margin either side |
-
-The limit is data rate rather than line timing. Every engine works from its
-own FIFOs (8 or 16 bytes) and memory block (1 or 2 KB), and the host link
-moves at most about 0.9 MB/s (SPI at 7.5 MHz). Bursts run at full line rate
-from on-chip buffers, as the Ethernet transmitter does with a frame of up to
-1,514 bytes, but a sustained stream faster than the host link (back-to-back
-10 Mbit/s Ethernet frames, or video with a frame buffer) cannot be fed
-through it. The engines can read eight pins in one instruction, so a faster
-source wired to spare input pins, such as the RP2350's own programmable I/O
-on the demo board, could feed an engine a few bits per tick with no change
-to the chip; no program for this has been written yet.
+The real limit is data rate rather than line timing. Engines work out of
+small FIFOs and their memory block, and the SPI host link moves under
+1 MB/s. Bursts can run at full line rate from on-chip buffers, as the
+Ethernet transmitter does with a whole frame, but a continuous stream faster
+than the host link, such as back-to-back Ethernet frames or video, cannot be
+fed through it. Because an engine can read a group of input pins in one
+instruction, a faster source wired to spare inputs could feed it directly
+without any change to the chip; no program for this has been written yet.
 
 ## 5. Verification
 
 ### 5.1 Approach
 
-Verification is done at four levels in simulation, all with cocotb [7] and
-Icarus Verilog, and a fifth on an FPGA board.
-Every test that involves a protocol checks it against a model of the device
-at the other end of the wire, not against the engine's own expectations.
+Verification uses cocotb [8] and Icarus Verilog at four levels:
 
-| Level | What is tested | Tests |
-|---|---|---|
-| One engine | Each instruction, timing rule, FIFO behaviour, checksum mode and shifter variant, with direct access to the engine in place of the host link; the first five protocol programs against bus models | 19 (`test/engine/`) |
-| Whole chip, through its pins | The host link (formats, bursts, the borrowed pins, the lock bit, fast host clocks), registers, program loading, pin ownership and open-drain, flags and the attention line, illegal instructions, the per-engine units, every example program, four protocols at once, the host driver of section 3, and the four hardware checks of section 7 | 21 (`test/test.py`) |
-| Gate level | The whole-chip tests on the netlist of the hardened layout, with the IHP cell models | 21, passing |
-| FPGA source set | The whole-chip tests on the sources the FPGA build uses (flip-flop storage and block-RAM stand-ins in place of the latches and IHP blocks) | 21, passing |
-| Hardware | The FPGA build on a PYNQ-Z2, with an Analog Discovery 3 as host and test equipment (section 7) | Host link, self-test, UART transmit |
+| Level | What it covers |
+|---|---|
+| Single engine | Every instruction, the timing rules, FIFOs, the CRC unit and both shifter variants, plus the protocol programs against bus models |
+| Whole chip | Through the pins only: the host link, registers, program loading, pin sharing, every example program, four protocols at once, and the host driver itself |
+| Gate level | The whole-chip tests on the netlist from the final layout |
+| FPGA sources | The whole-chip tests on the source set the FPGA build uses |
 
-The whole-chip tests reach the design only through its pins, using a model of
-the SPI host whose clock is timed in nanoseconds rather than in chip clocks,
-as on the real board. A test that needs an internal value has the program
-send it through the RX FIFO, as a program on the chip would; this is what
-lets the same tests run on the gate-level netlist, where internal storage
-has no names.
+All 19 single-engine and 21 whole-chip tests pass at every level that
+applies.
 
-Bus models (`test/models.py`): UART transmitter and receiver with adjustable
-rate error; SPI target; I2C controller and target, open-drain, with clock
-stretching; a low-speed USB host that sends NRZI-coded, bit-stuffed packets
-with a chosen rate error and skew between D+ and D-, and checks every
-transition of the device's reply against the 40-clock bit grid and the
-end-of-packet timing; and a 10BASE-T decoder that checks that the two lines
-are complementary, that every change falls on the 3-clock half-bit grid,
-and that every bit has its mid-bit transition, then compares the frame and
-FCS with Python's `zlib.crc32` and measures the end-of-frame pulse.
+Protocols are checked against models of the device at the other end of the
+wire rather than against the engine's own expectations: UART, an SPI target,
+an I2C controller and target with clock stretching, a low-speed USB host,
+and a 10BASE-T receiver that decodes frames and checks the FCS
+independently. Timing is checked as well as data. The UART, USB and
+Ethernet tests require every transmitted edge on its exact tick, and the
+receivers are run against senders with deliberate clock errors: 2% for
+UART, and the 1.5% the USB specification allows for low speed [5].
 
-Timing is checked as well as data. The UART, USB and Ethernet tests require
-every transmitted edge on its exact tick; the UART receiver is run against
-senders 2% fast and slow and the USB receiver against hosts 1.5% fast and
-slow, the limit the USB specification allows a low-speed signal [4].
+The whole-chip tests talk to the design only through its pins, with an SPI
+host model timed in nanoseconds as on the real board. That is what lets the
+same tests run on the gate-level netlist, where internal signals have no
+names. The host driver that will run on the board is also run against the
+RTL, through cocotb's bridge between blocking code and the simulation.
 
-The host driver that will run on the board (`firmware/pe_host.py`) is itself
-run against the RTL: `test_micropython_driver` executes the driver's
-blocking code in a thread through cocotb's bridge, with each SPI byte driven
-through the simulated pins, and checks the self-test, a USB control-transfer
-exchange and an Ethernet frame sent through the driver's helpers with both
-engines running.
+To check that the tests can catch bugs, faults were inserted into the RTL
+one at a time (for example, pins not frozen during a host transfer, or
+program writes allowed while an engine runs); each was caught. The tests
+also found one real bug, in how the host link counted clock edges at the
+start of a transfer.
 
-The tests were also checked for their ability to find faults: eight faults
-were put into the design one at a time (for example, pins not frozen during a
-host transfer, the lock bit ignored, program writes allowed while an engine
-runs), and each made at least one test fail. The tests also found one real
-fault, since fixed: a clock pin rising on the same chip clock as host select
-fell was counted as an SPI clock edge.
+### 5.2 Hardware
 
-Static checks: Verilator lint is clean, and Yosys synthesis with the CMOS5L
-library is used to count cells and to confirm that the only latches are the
-intended storage.
+The unchanged RTL was built for a PYNQ-Z2 board [9] at 60 MHz, with the
+memory blocks and latch-based storage replaced by FPGA equivalents. An
+Analog Discovery 3 [10] serves as both host and test equipment. On the board, the
+self-test passes (chip ID, every engine's size registers, a program on each
+engine, the shared flags), and a UART transmitter's output decodes
+correctly on the logic analyser.
 
-### 5.2 UVM testbench
+Bring-up also turned up two quirks of the Analog Discovery's SPI function,
+not of the design: it samples data late in the bit at low clock rates, and
+it drops the last few bits of each transfer. Both were found by sweeping
+the clock rate and reading back known values, and both are worked around
+in the host script. `firmware/hw_checks.py` loads four checks that run
+without the host, one per engine, so the analyser can watch them; they pass
+in simulation and have not yet been run on the board.
 
-A UVM testbench is being written separately by the author. This section will
-describe it.
+### 5.3 UVM testbench
 
-### 5.3 What has not been verified
+A UVM testbench is being written separately by the author.
 
-- On hardware, only the host link, the self-test and UART transmit have been
-  checked so far (section 7). The other protocol programs have run only in
-  simulation, and nothing has run on the chip itself, which does not exist
-  yet.
-- The timing of the chip is verified only by the flow's static timing
-  analysis at three corners (section 6.3); the I/O pads of CMOS5L have no
-  characterised figures yet [2].
-- The USB device has been tested against a model of a host, not a real one.
-  A host computer's exact behaviour during enumeration (retries, timeouts)
-  has not been exercised.
+### 5.4 Not yet verified
+
+Only the host link, the self-test and UART transmit have run on hardware.
+The chip's timing is verified only by static analysis at the three corners
+the process provides, and CMOS5L pads have no characterised figures yet
+[2]. The USB device has been tested against a host model, not a real
+computer.
 
 ## 6. Physical design
 
 ### 6.1 Floorplan
 
-The design uses an 8x4 Tiny Tapeout tile on IHP CMOS5L, 1724.16 x 710.64 um,
-built with the Tiny Tapeout flow (LibreLane) [8]. Signals route on Metal2
-to Metal4; Metal3 is the only layer that runs left to right, and Metal4 also
-carries the power stripes. The four memory blocks sit in the corners, each
-next to its engine's logic, at positions on the power-stripe grid, with the
-512-word block in the bottom-left corner. The method of adding IHP memory
-blocks to a tile follows Ken Pettit's walkthrough [9].
+The tile is 1.72 x 0.71 mm. Signals route on Metal2 to Metal4, and Metal3 is
+the only horizontal routing layer, which made horizontal wiring the scarce
+resource throughout. The four SRAM blocks sit in the corners, each next to
+its engine. The method for adding IHP SRAM blocks to a tile follows Ken
+Pettit's walkthrough [11].
 
-### 6.2 History
+### 6.2 Getting it to route
 
-The present design is the result of several layout runs, each read for where
-it failed and changed accordingly. `docs/decisions.md` has the measurements.
+The first four-engine layouts did not route, and the final design is the
+result of a series of runs, each read for where and why it failed. The main
+steps were:
 
-| Design and settings | Result | Change made |
-|---|---|---|
-| Probe: one memory block and a small loop | Passed all checks | Four engines built |
-| Four full engines, default settings | Placement failed: the placer predicted congestion over a third of the tile and inflated the cells to fill it | Area-oriented synthesis; routability-driven placement off |
-| The same | Detailed routing stalled at about 43,000 violations; the GitHub run exceeded its 6-hour limit | Engines of different sizes; 512-word block for engine 2; `ldm` / `stm` added |
-| Unequal engines | About 9,600 to 11,000 violations after 40 passes | 4,566 fewer cells (18%): latch storage for FIFOs and data memories behind clock gates, no checksum unit or long shifter on engines 0 and 1, no host read-back of registers and data memory |
-| Fewer cells | 5,849 violations after six passes, over a third of them on top of the 512-word block | Blocks of engines 0 and 2 swapped; routability-driven placement on |
-| Swapped blocks | 208 violations after 25 passes, about 145 of them from wires the global router had put across blocked memory areas | Global-routing capacity reduction 30% to 15% |
-| 15% reduction | 402 violations in one dense area: placement had spread the cells less | Reduction 20% |
-| 20% reduction | Complete run: 92 violations at one block's pin edge, and one LVS short there | 10 um cell-free band along the blocks' pin edges |
-| Band, antenna repair margin 30%, 40 routing passes | Routing, antenna, DRC and LVS clean; setup fails at the slow corner | Setup check limited to the typical and fast corners |
+1. Synthesising for area instead of speed, which removed most of the
+   buffers the timing-driven recipe had added.
+2. Trimming engines 0 and 1, moving the FIFOs and data memories to
+   latch-based storage behind clock gates, and removing host read-back of
+   registers: together about 18% fewer cells.
+3. Swapping the positions of two memory blocks, after a third of the
+   remaining violations turned up over the largest one, and turning on
+   routability-driven placement.
+4. Tuning how much routing capacity the global router reserves, and keeping
+   standard cells out of a narrow band along the memory blocks' pin edges,
+   which had caused violations that stayed in one place run after run.
 
-The later runs were too long for GitHub's 6-hour job limit, so they were
-made outside GitHub with the same flow [10], and the GDS workflow publishes
-the committed result.
+The last runs took longer than GitHub's six-hour job limit, so the layout
+is hardened locally with the same Tiny Tapeout flow [12], and the GDS
+workflow publishes the committed result.
 
-### 6.3 Final results
+### 6.3 Results and timing
 
-| Check | Result |
-|---|---|
-| Detailed routing | 0 violations |
-| Antenna | 0 violations (83 diodes) |
-| KLayout DRC | 0 |
-| LVS | 0 differences |
-| Hold | Met at all three corners |
-| Setup, typical (1.20 V, 25 C) and fast (1.32 V, -40 C) | Met at 60 MHz |
-| Setup, slow (1.08 V, 125 C) | Fails by 4.36 ns on 786 paths |
-| Standard cells | 27,627, of which 5,443 timing-repair buffers, 2,545 sequential cells and 108 clock gates; cells and memory blocks cover 49% of the core |
+The final layout has no routing, antenna, DRC or LVS violations, and hold
+timing is met at every corner. Setup timing is met at 60 MHz at the typical
+(1.2 V, 25 C) and fast corners.
 
-The failing paths start at a memory block's data output: at the slow corner
-the 512-word block takes 6.8 ns from clock to data, and the instruction
-decode after it does not fit in the rest of the 16.67 ns period. At that
-corner the chip works up to about 47.5 MHz (1 / (16.67 + 4.36) ns). The
-specification is therefore 60 MHz at typical conditions. The slow corner
-combines slow transistors from the process spread with a supply 10% low and
-a junction temperature of 125 C; the demo board regulates the supply, but
-which part of the process spread a given chip falls in, and how warm it runs,
-are not known before silicon. Closing the slow corner at 60 MHz would need a register
-after the memory read, which adds a tick to every instruction and changes
-the timing of every program. The protocol programs assume 60 MHz; at a lower
-clock, programs whose timing is fixed by the protocol (USB, Ethernet) would
-need different tick counts.
+At the slow corner (1.08 V, 125 C, slow silicon) the worst path misses by
+4.4 ns, which limits the chip to about 47.5 MHz there. The path starts at
+the 512-word memory block, which at that corner takes 6.8 ns from clock to
+data, before the instruction decode that follows. Closing it at 60 MHz
+would need a register after the memory read, which adds a tick to every
+instruction and changes the timing of every program, so the design is
+specified for 60 MHz at typical conditions. The process provides timing
+data only for these three corners, so intermediate cases, such as slow
+silicon at nominal supply and moderate temperature, cannot be checked
+directly; a rough scaling estimate suggests they would pass.
 
-## 7. FPGA prototype and host software
+Work in progress (`docs/decisions.md`) is reducing the slow-corner shortfall
+and the remaining electrical design-rule warnings (fanout, slew and
+capacitance) through flow settings, without changing instruction timing.
 
-`fpga/` builds the unchanged RTL for the PYNQ-Z2 (Zynq XC7Z020) at 60 MHz,
-with the design's pins on the two Pmod headers and the Arduino header [11].
-The latch storage and the IHP memory blocks are replaced by flip-flops and
-block RAM with the same ports; the whole-chip tests pass on that source set,
-and the Vivado build meets timing at 60 MHz.
+## 7. Use of AI tools
 
-On the board, an Analog Discovery 3 [12] serves as both host and test
-equipment: `firmware/ad3_host.py` drives the host link from a PC through its
-digital pins, using the same driver and self-test that run on the demo
-board, and WaveForms' logic analyser watches the protocol pins. Results so
-far:
+The competition allows AI tools and asks entrants to describe their use
+[2]. Claude (Anthropic) was used throughout. The author made the design
+decisions, ran the layout flow and chose its settings, built the FPGA
+prototype and debugged it on the bench, and reviewed and edited the
+results. Claude researched the process, cell library and flow, proposed the
+architecture and instruction set, and wrote most of the RTL, the assembler,
+the example programs, the cocotb tests and bus models, the host software and
+the documentation, and analysed the reports of each layout run.
 
-- The chip's ID, the size and feature registers of all four engines, a
-  program run on each engine, and the shared flags all check out
-  (`demo.selftest()`).
-- A UART transmitter on engine 0 sends at 115,385 baud (8 ticks per bit,
-  `CLKDIV` 64), measured at 9 us per bit, and the logic analyser's UART
-  interpreter decodes the expected text.
-
-Bringing the link up found two properties of the Analog Discovery's SPI
-function, neither of them faults in the design. Below about 2 MHz it reads
-the chip's data bit late in the bit period, after the chip has moved to the
-next bit (the chip changes its data up to 5 chip clocks after each rising
-clock edge, which a mode 0 controller sampling on that edge tolerates), so
-the link runs at 4 MHz. It also returns the last few bits of each call as 0,
-so the link sends one bit per SPI word with seven padding bits after each
-transfer; the chip discards an unfinished byte, so the padding writes
-nothing. Both were found by sweeping the clock rate and by reading back
-known registers and written values (`--sweep`, `--mosi` and `--diag` in the
-script). A UART receiver on the analyser also showed that a receiver joining
-a continuous stream can lock onto a wrong start bit and stay there, so the
-test program leaves a 1 ms gap between messages.
-
-`firmware/hw_checks.py` loads four checks that keep running with no host,
-so that the analyser can be handed to WaveForms: a UART line echo, an I2C
-target, a repeating Ethernet frame and a repeating SPI message, one on each
-engine. The same function runs in simulation as `test_hardware_checks`. On
-the board these four had not been checked at the time of this update.
-
-On the demo board, the same driver runs on the RP2350 through the board's
-MicroPython SDK [13].
-
-## 8. Use of AI tools
-
-The competition allows AI tools and asks for a description of their use
-[2]. Claude (Anthropic) was used throughout, through the Claude app.
-
-| Who | What |
-|---|---|
-| The author | Design decisions (accepting, changing or rejecting each proposal), the layout runs and their settings, the FPGA build and board bring-up with the test equipment, the UVM testbench, review and edits |
-| Claude | Research into the process, cell library and flow; proposals for the architecture and instruction set; the specification, the RTL, the assembler, the example programs, the cocotb tests and bus models, the host driver, the FPGA build files; analysis of each layout run's reports; most of the documentation |
-
+Code was checked by simulation and by the tools it was written for, and
+claims about the layout were checked against the flow's own reports.
 `docs/ai_usage.md` lists each piece of AI-written work with how it was
-checked and what was left unchecked. Code was checked by simulation and by
-the tools it was written for; claims about the layout were checked against
-the flow's own reports; where an estimate made in the AI tool's workspace differed from the
-real run (the early routing estimates, for example), the run's figures were
-used and the difference recorded in `docs/decisions.md`.
+checked.
 
 ## References
 
@@ -415,34 +308,30 @@ Blog. <https://blog.janestreet.com/protocol-emulator-asic-competition/>
 [2] Jane Street ASIC competition organisers, "Protocol emulator ASIC
 competition: update and FAQ," email to entrants, 9 Oct. 2026.
 
-[3] MicroPython, "rp2 — functionality specific to the RP2040," MicroPython
+[3] Tiny Tapeout, "Tiny Tapeout." <https://tinytapeout.com/>
+
+[4] MicroPython, "rp2 — functionality specific to the RP2040," MicroPython
 documentation. <https://docs.micropython.org/en/latest/library/rp2.html>
 
-[4] USB Implementers Forum, *Universal Serial Bus Specification*, rev. 2.0,
-Apr. 2000, secs. 7.1.8 (NRZI coding), 7.1.9 (bit stuffing) and 7.1.11 (data
-signalling rate).
+[5] USB Implementers Forum, *Universal Serial Bus Specification*, rev. 2.0,
+Apr. 2000, secs. 7.1.8, 7.1.9 and 7.1.11.
 
-[5] *IEEE Standard for Ethernet*, IEEE Std 802.3, clause 14, "Twisted-pair
+[6] *IEEE Standard for Ethernet*, IEEE Std 802.3, clause 14, "Twisted-pair
 medium attachment unit (MAU) and baseband medium, type 10BASE-T."
 
-[6] University of New Hampshire InterOperability Laboratory, "10BASE-T MAU,"
+[7] University of New Hampshire InterOperability Laboratory, "10BASE-T MAU,"
 knowledge base.
 <https://www.iol.unh.edu/sites/default/files/knowledgebase/ethernet/10basetmau.pdf>
 
-[7] cocotb contributors, *cocotb* documentation. <https://docs.cocotb.org/>
+[8] cocotb contributors, *cocotb* documentation. <https://docs.cocotb.org/>
 
-[8] Tiny Tapeout, "Tiny Tapeout." <https://tinytapeout.com/>
+[9] TUL, *PYNQ-Z2 Reference Manual*, v1.0.
 
-[9] K. Pettit, "Adding an IHP SRAM macro to a CMOS5L tile."
-<https://kdp1965.github.io/ihp-um-janestreet-prism/ihp_sram_macro.html>
-
-[10] Tiny Tapeout, "Local hardening."
-<https://tinytapeout.com/guides/local-hardening/>
-
-[11] TUL, *PYNQ-Z2 Reference Manual*, v1.0.
-
-[12] Digilent, *Analog Discovery 3 Specifications*.
+[10] Digilent, *Analog Discovery 3 Specifications*.
 <https://assets.testequity.com/te1/Documents/pdf/digilent/Digilent_Analog-Discovery-3-Specifications_1123.pdf>
 
-[13] Tiny Tapeout, "tt-micropython-firmware."
-<https://gitee.com/mirrors_urish/tt-micropython-firmware>
+[11] K. Pettit, "Adding an IHP SRAM macro to a CMOS5L tile."
+<https://kdp1965.github.io/ihp-um-janestreet-prism/ihp_sram_macro.html>
+
+[12] Tiny Tapeout, "Local hardening."
+<https://tinytapeout.com/guides/local-hardening/>

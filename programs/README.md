@@ -1,65 +1,60 @@
 # Example programs
 
-Seven protocol programs written for the engine, in the notation of
-`docs/spec.md`, section 1.12. Each one is assembled with `tools/pasm.py` and run
-in simulation against a model of the other end of the wire: the first five on
-one engine (`test/engine/test_protocols.py`) and on the whole chip
-(`test/test.py`), the last two on the whole chip. The figures below are
-measured in those tests.
+Protocol programs for the engines, assembled with `tools/pasm.py`. Each is
+tested in simulation against a model of the device at the other end of the
+wire (`test/engine/test_protocols.py` and `test/test.py`). The comment block
+at the top of each file gives its pins, settings and the data format it
+exchanges with the host.
 
-| File | Words | Engine | Timing |
+| File | Protocol | Engine | Notes |
 |---|---|---|---|
-| `uart_tx.s` | 5 | any | 8 ticks per bit, every bit edge on the exact tick |
-| `uart_rx.s` | 9 | any | 8 ticks per bit; accepts a sender 2% fast or slow |
-| `spi_controller.s` | 5 | any | 4 ticks per bit |
-| `i2c_controller.s` | 33 | any | 6 ticks per bit, clock high 3 and low 3 |
-| `i2c_target.s` | 58 | any | one tick per clock; tested at 400 kHz |
-| `usb_ls_device.s` | 232 | 3 (CRC unit, 16-byte data memory, 16-byte FIFOs) | 40 ticks per bit at 60 MHz (1.5 Mbit/s); every transition it sends on the exact tick; tested with a host 1.5% fast or slow, and works to 4.5% |
-| `eth_tx.s` | 129 | 2 (CRC unit, 2 KB memory block) | 6 ticks per bit at 60 MHz (10 Mbit/s); every half-bit change on the exact tick |
+| `uart_tx.s` | UART transmit | any | Every bit edge on the exact tick |
+| `uart_rx.s` | UART receive | any | Tolerates a sender 2% fast or slow |
+| `spi_controller.s` | SPI controller, mode 0 | any | Four ticks per bit |
+| `i2c_controller.s` | I2C controller | any | Commands come from the host |
+| `i2c_target.s` | I2C target | any | 16-byte register map; tested at 400 kHz |
+| `usb_ls_device.s` | Low-speed USB device | 3 | Needs the CRC unit and the larger FIFOs |
+| `eth_tx.s` | 10BASE-T transmit | 2 | Needs the CRC unit and the 2 KB memory block |
 
-Each program starts by setting the pin directions and idle levels it needs,
-because pins are inputs at level 0 after reset. The comment block at the top
-of each file gives its pins, settings and the format of what it exchanges
-with the host.
+The programs range from 5 to 232 instructions. Each starts by setting the
+pin directions and idle levels it needs, since pins come out of reset as
+inputs.
 
-`i2c_target.s` keeps its 16-byte register map in the spare part of its own
-memory block (bytes 1008 to 1023) and reaches it with `ldm` and `stm`, so it
-runs on every engine. The host sets the map's starting contents by writing
-program memory words 252 to 255 while the engine is stopped.
+`i2c_target.s` keeps its register map in the unused end of its own memory
+block, reached with `ldm` and `stm`, so it runs on any engine, including
+those with only 4 bytes of data memory.
 
 ## USB low speed
 
-`usb_ls_device.s` is the device end of a low-speed USB link. The engine does
-the line work: it finds SYNC, recovers the bit clock from the transitions,
-undoes NRZI coding and bit stuffing, checks the CRC16 of data packets in the
-checksum unit, and answers within the USB turnaround time (ACK to a good data
-packet; the prepared packet, or NAK, to an IN token). When sending it adds
-SYNC, bit stuffing, NRZI, the CRC16 and the end of packet. Every received
-packet goes to the host through the RX FIFO behind a header byte, except IN
-tokens answered with NAK, which a host computer repeats until the device is
-ready; the host (the RP2350) runs the protocol above that, such as answering
-the requests of enumeration, by preparing reply packets in the TX FIFO and
-setting shared flag 4. `firmware/pe_host.py` has the host side
-(`USBDevice`).
+`usb_ls_device.s` is the device side of a 1.5 Mbit/s USB link. The engine
+handles the line: it finds the sync pattern, recovers the bit clock from
+the data transitions, undoes NRZI coding and bit stuffing, checks the CRC16
+of data packets, and answers within the bus turnaround time (an ACK for
+good data; the prepared packet or a NAK for an IN token). When sending it
+adds sync, bit stuffing, NRZI coding, the CRC16 and the end-of-packet.
 
-Limits: the CRC5 of tokens is not checked (the checksum unit holds one
-polynomial at a time, and it is set for CRC16), the address and endpoint of
-a token are not compared, and a bus reset is not reported; the host can see
-all three from the packets and pins. The RX FIFO holds exactly a SETUP token
-and its 8-byte DATA0 packet with their headers, so the host must empty it
-between transactions. The 1.5 kohm pull-up on D- and series resistors are
+The host handles the protocol above packets, such as answering enumeration
+requests. Received packets reach it through the receive FIFO, and it
+prepares replies in the transmit FIFO; `USBDevice` in `firmware/pe_host.py`
+does this. NAKed IN tokens are not reported, because a host computer
+repeats them until the device is ready and they would fill the FIFO.
+
+Not done by the engine: checking the CRC5 of tokens (the CRC unit holds one
+polynomial at a time), comparing token addresses, and reporting bus resets;
+the host can see all three. The pull-up on D- and the series resistors are
 outside the chip.
 
 ## Ethernet
 
-`eth_tx.s` is a 10BASE-T transmitter. The host writes a frame into engine 2's
-memory block, pushes its length and sets shared flag 5; the engine computes
-the frame check sequence in its checksum unit, then sends preamble,
-delimiter, frame and FCS in Manchester code (one bit every 6 clocks), the
-TP_IDL pulse, and a link pulse every 16.4 ms while idle. A frame of up to
-1,514 bytes fits. Reception is not implemented. Worked through on paper, a
-receive loop fits with about one clock of timing margin either side
-(`docs/decisions.md`), but it has not been written. The
-line needs the usual resistor network and isolating transformer outside the
-chip, and the chip clock must be within 0.01% of 60 MHz. `firmware/pe_host.py`
-has the host side (`Ethernet`).
+`eth_tx.s` is a 10BASE-T transmitter. The host writes a frame (up to 1,514
+bytes) into engine 2's memory block and signals the engine, which computes
+the frame check sequence in its CRC unit and sends the preamble, frame and
+FCS in Manchester code, followed by the end-of-frame pulse. While idle it
+sends link pulses. `Ethernet` in `firmware/pe_host.py` is the host side.
+
+At 60 MHz each 10 Mbit/s bit is six clocks, so the bit loop is unrolled to
+put every half-bit edge on its exact clock. 10BASE-T requires the clock to
+be within 0.01% of 60 MHz, and the line needs a resistor network and an
+isolating transformer outside the chip. Reception has not been written; on
+paper a receive loop fits with about one clock of timing margin
+(`docs/decisions.md`).
