@@ -29,7 +29,7 @@ board, loads programs and exchanges data with the engines over SPI.
 The design is laid out on an 8x4 Tiny Tapeout [3] tile in IHP's CMOS5L process
 and passes routing, antenna, DRC and LVS checks. It meets 60 MHz at the
 typical and fast timing corners but not at the slow corner (section 6). The
-same RTL (mostly, I'm not making a latch on an FPGA - there's no space to save) runs on an FPGA board, where the host link and a UART transmitter
+same RTL (mostly, I'm not making a latch on an FPGA - there's no space to save over a flip-flop doing that) runs on an FPGA board, where the host link and a UART transmitter
 have been checked with test equipment (the rest have not been, mostly because turning on all the equipment and plugging in all the wires is not exactly riveting work, and I'm not lacking for the sort that, at least comparatively, is).
 
 ## 2. Architecture
@@ -43,7 +43,8 @@ program normally uses only a small part. Eight shared flags let the cores and
 the host signal each other.
 
 The four engines run the same instruction set but are not the same size.
-Four full-size engines did not fit the tile's routing, so two were trimmed:
+Four full-size engines did not fit the tile's routing,
+and the very first design couldn't store an ethernet frame, so changes were made:
 
 | Engine | Program memory | FIFOs | Data memory | CRC unit | Shifter |
 |---|---|---|---|---|---|
@@ -69,7 +70,7 @@ competition names:
   whether or not it is executed, and pin reads and writes have fixed
   latencies. This is what makes tick-exact protocol code possible.
 - General-purpose registers and an ALU let a program count bytes, hold an
-  address or compute a pointer, which simpler I/O processors push to a CPU.
+  address or compute a pointer, which helps reduce constant host intervention to do that.
 - `wait` stalls on a pin level, on a change of either of two pins, or on a
   flag, and can give up after a timeout held in a register. Clock recovery
   in the USB program is built from timed waits.
@@ -270,8 +271,8 @@ timing is met at every corner. Setup timing is met at 60 MHz at the typical
 (1.2 V, 25 C) and fast corners.
 
 At the slow corner (1.08 V, 125 C, slow silicon) the worst path misses by
-4.4 ns, which limits the chip to about 47.5 MHz there. The path starts at
-the 512-word memory block, which at that corner takes 6.8 ns from clock to
+4.2 ns, which limits the chip to about 48 MHz there. The path starts at
+the 512-word memory block, which at that corner takes 6.9 ns from clock to
 data, before the instruction decode that follows. Closing it at 60 MHz
 would need a register after the memory read, which adds a tick to every
 instruction and changes the timing of every program, so the design is

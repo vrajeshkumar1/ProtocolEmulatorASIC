@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated 6 December 2026. Each entry says what was decided and why, so the
+Last updated 7 December 2026. Each entry says what was decided and why, so the
 reasoning does not have to be reconstructed later.
 
 ## Settled
@@ -392,7 +392,7 @@ antenna, DRC, LVS and hold.
 
 ### Baseline
 
-The run committed in `local_build/` ("Run 1 to pass mostly"). Checked
+The run committed in `local_build/` until 7 Dec 2026 ("Run 1 to pass mostly"). Checked
 against `local_build/metrics.json` and the netlist on 6 Dec 2026:
 
 | Measure | Value |
@@ -452,6 +452,97 @@ been set to 40). Routing stops at the first pass with no violations, so the
 higher limit only costs time when routing has not converged, and the run
 is left to finish all antenna-repair rounds, whose last round gives the
 final result.
+
+#### Run 1, result (AWS, 7 Dec 2026)
+
+`MAX_FANOUT_CONSTRAINT` 8, `DRT_OPT_ITERS` 64, power-grid check after the
+stripe extension. The flow completed. From `final/metrics.json`, the
+post-route STA reports and the final netlist:
+
+| Measure | Baseline | Run 1 |
+|---|---|---|
+| Setup, slow corner | WNS -4.36 ns, TNS -1,481 ns, 786 failing | WNS -4.17 ns, TNS -1,395 ns, 768 failing |
+| Setup, typical and fast corners | met | met |
+| Hold WNS, fast / typical / slow | 0.050 / 0.262 / 0.603 ns | 0.055 / 0.266 / 0.603 ns |
+| Max fanout (metric) | 291 | 156 |
+| Max slew, slow / typical / fast | 319 / 84 / 65 | 273 / 80 / 67 |
+| Max capacitance, slow / typical / fast | 79 / 81 / 82 | 96 / 96 / 98 |
+| Delay cells in netlist | 2,049 | 2,048 |
+| Delay cells on failing slow-corner paths | 135 | 130 |
+| Standard-cell area | 367,868 um2 | 368,183 um2 (+0.09%) |
+| Cells | 27,627 | 27,691 |
+| Routed wire length | 1,855,613 um | 1,868,864 um (+0.7%) |
+| Detailed routing, pass reaching 0 violations, per round | 39, 40, 14 (limit 40) | 64, 46, 20 (limit 64) |
+| Antenna repair | 62 -> 7 -> 0 nets | 54 -> 5 -> 0 nets |
+| DRC (KLayout), LVS, antenna | clean | clean |
+| Power-grid check | 913,193 (stale, see below) | 0 |
+| Static IR drop, worst | 0.63 mV | 0.57 mV |
+| Runtime | 5.2 h (routing 4.8 h) | 8.5 h (routing 8.2 h) |
+
+By driver, from the slow-corner violator lists in `checks.rpt` (these
+name pins, so the totals differ from the metric):
+
+| Violation | Driver | Baseline | Run 1 |
+|---|---|---|---|
+| Fanout | repair-buffer trees (`fanout*`) | 166 | 32 |
+| Fanout | clock-tree leaves | 128 | 128 |
+| Fanout | memory data outputs | 40 | 49 |
+| Capacitance | memory data outputs | 40 | 49 |
+| Capacitance | other cells | 39 | 47 |
+
+The worst path is the same one as in the baseline: `u_mem2` A_DOUT (6.87 ns
+clock to data) into four `buf_1` in series, now 2.8 ns for the four.
+
+Reading: the fanout change removed the buffer-tree violations it targeted
+and gained 0.18 ns at the slow corner, but the smaller trees put more load
+directly on the memory data outputs, so capacitance violations went up by
+17 per corner. Detailed routing converged only on the last allowed pass of
+its first round (the baseline also reached 0 on its last allowed pass, in
+its second round), so later runs that add cells have no routing margin.
+
+Decision: run 1 replaces the baseline in `local_build/`, as an exception to
+the rule above, since its capacitance count is worse. It is better on setup,
+fanout, slew and hold, equally clean on routing, antenna, DRC and LVS, and
+its metrics carry the power-grid count from the new check instead of the
+stale 913,193. The baseline remains in the repository history. The setting
+stays in `src/config.json` as the base for run 2a, and run 3 (buffering
+each memory data output next to the block) addresses the capacitance
+increase directly.
+
+#### Run 2a: design repair after global routing (set 7 Dec 2026)
+
+`RUN_POST_GRT_DESIGN_REPAIR` on, on top of run 1's settings.
+
+Report lines behind it: the repair after global placement (run 1, step
+`34-openroad-repairdesignpostgpl`) found 200 slew, 80 capacitance and 955
+fanout violations across all three corners, inserted 3,449 buffers and
+finished with 0 remaining, yet sign-off after routing found 273 slew and 96
+capacitance violations at the slow corner. The repair worked from placement
+parasitics, which do not include the routed length of the wires, so nets
+that looked within limits after placement were over them once routed. The
+same repair resized no cells (the "Resized" column stays 0 for every
+iteration); it only added buffers.
+
+Mechanism: `OpenROAD.RepairDesignPostGRT` runs after global routing and
+before antenna repair. It re-runs global routing, estimates parasitics from
+the global routes (`estimate_parasitics -global_routing`), runs
+`repair_design` with 10% slew and capacitance margins at every corner,
+legalises the new cells with detailed placement, then routes globally
+again.
+
+Expected movement: fewer slew and capacitance violations, including the
+memory data outputs, since those are capacitance limits on nets the repair
+can buffer. Slow-corner WNS may move either way: buffers added on long nets
+sharpen slow edges but add a stage. More cells after placement, so detailed
+routing may need more passes, and run 1's first round already used all 64.
+`DRT_OPT_ITERS` is raised to 100 for this run: it is only a ceiling, since
+routing stops at the first pass with no violations, and a run that hits
+the ceiling unconverged costs a full rerun.
+
+Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
+run 1), since faster edges shorten some short paths and no hold repair runs
+after this step; and the step's own log, as LibreLane marks it experimental
+and warns of long run times.
 
 ### Power-grid check
 
