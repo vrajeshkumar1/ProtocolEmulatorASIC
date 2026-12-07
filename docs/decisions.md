@@ -588,6 +588,124 @@ will still fail. Hold is repaired in the same step, so fast-corner hold
 should stay met. If this step also makes no changes, the cause is likely
 shared with run 2a and is looked at before any further runs.
 
+#### Run 2b, result (AWS, 7 Dec 2026)
+
+The flow completed. Against run 1 (the current `local_build/`):
+
+| Measure | Run 1 | Run 2b |
+|---|---|---|
+| Setup, slow corner | WNS -4.17 ns, TNS -1,395 ns, 768 failing | WNS -4.38 ns, TNS -1,190 ns, 730 failing |
+| Setup, typical and fast corners | met | met |
+| Hold WNS, fast / typical / slow | 0.055 / 0.266 / 0.603 ns | 0.064 / 0.241 / 0.565 ns |
+| Max fanout | 156 | 154 |
+| Max slew, slow / typical / fast | 273 / 80 / 67 | 523 / 81 / 61 |
+| Max capacitance, slow / typical / fast | 96 / 96 / 98 | 108 / 109 / 111 |
+| Delay cells in netlist / on failing paths | 2,048 / 130 | 2,166 / 131 |
+| Standard-cell area | 368,183 um2 | 370,310 um2 (+0.6%) |
+| Routed wire length | 1,868,864 um | 1,913,216 um (+2.4%) |
+| Detailed routing, violations at first pass | 49,137 | 36,291 |
+| Detailed routing rounds | 3, first round to pass 64 | 3, about 36, 8 and 6 passes |
+| DRC (KLayout), LVS, antenna | clean | clean |
+| Power-grid check | 0 | 0 |
+| Static IR drop, worst | 0.57 mV | 0.97 mV |
+| Runtime | 8.5 h (routing 8.2 h) | 1.5 h (routing 0.6 h) |
+
+What the step did (`45-openroad-resizertimingpostgrt`): the setup repair
+started from 1,082 failing endpoints with a WNS of -1.54 ns, resized 40
+cells up, inserted 21 buffers, removed 3 and swapped 12 pins, and stopped
+with "Unable to repair all setup violations" at 864 failing endpoints. The
+hold repair then fixed 161 endpoints with 21 hold buffers. Unlike run 2a,
+the step changed the netlist, and it does resize cells, so the resizer is
+not blocked from resizing in general.
+
+The worst path is still memory to memory through `u_mem2`. The memory's
+clock to data is now 6.99 ns (6.87 ns in run 1) with 0.17 pF on the output
+net, and the buffer chain after it now mixes `buf_2` and `buf_1`. The
+heavier memory output accounts for 0.12 ns of the 0.21 ns loss in WNS; the
+repair gained on the many smaller failures, which shows in TNS and the
+failing count.
+
+The slew increase at the slow corner is spread over ordinary logic inputs
+and outputs (A1/A2/Y pins) and 59 antenna-diode inputs, consistent with the
+longer routed wire after resizing. The 128 clock-tree leaf drivers and the
+55 memory data inputs are unchanged, and memory data outputs went from 49
+to 45.
+
+Main finding: the repair steps judge timing from a much better position
+than sign-off. After clock-tree synthesis the resizer saw -0.44 ns, after
+global routing -1.54 ns, while sign-off after detailed routing reports
+-4.17 to -4.38 ns at the same corner. Every repair so far has worked
+against that understated picture. The step's log again reaches the 1,000
+message limit of `EST-0026` ("Missing route to pin"), so nets without
+global-route parasitics are one candidate cause; another is a difference in
+how the memory outputs are loaded or modelled before detailed routing.
+Neither is confirmed yet.
+
+Detailed routing converged far faster than in run 1, starting from 26%
+fewer violations, after the step re-ran global routing. The cause is not
+established; it may not repeat.
+
+Decision: `local_build/` stays at run 1, since WNS, slew and capacitance
+are worse. `RUN_POST_GRT_RESIZER_TIMING` stays on as the base for the next
+run: TNS and the failing count improved, hold is met with more margin at
+the fast corner, and run 3 targets the slew and capacitance on the memory
+outputs. Before run 3, the gap between the resizer's timing and sign-off
+is checked locally on run 2b's database, since run 3's buffering depends
+on the resizer seeing the memory-output nets correctly.
+
+#### Why the repair steps see better timing than sign-off (checked 7 Dec 2026)
+
+Run 2b's final database was loaded in OpenROAD at the slow corner with the
+same netlist and constraints, and timed three ways:
+
+| Parasitics | Slow-corner WNS | Total wire capacitance | Memory output net `ir[12]` |
+|---|---|---|---|
+| Sign-off SPEF (OpenRCX) | -4.38 ns | 360 pF | 0.168 pF |
+| Placement estimate | met | not summed | 0.037 pF |
+| Global-route estimate | -0.17 ns | 197 pF | 0.091 pF |
+
+The gap is not missing routes: on the finished design every net had a
+global-route estimate, and no `EST-0026` warnings appeared. It is the wire
+capacitance per unit length. LibreLane sets no `LAYERS_RC` for this PDK,
+so the estimates use the values from the tech LEF (about 0.09 fF/um on
+Metal2 to Metal4), while extraction finds close to twice that. Per net, the
+SPEF wire capacitance is a median 1.92 times the global-route estimate
+(10th percentile 1.43, 90th 2.23, over the 7,461 nets above 5 fF), so the
+error is a consistent scale factor rather than a few outliers.
+
+Scaling the capacitance by 1.85 in the same check gives 365 pF in total and
+a slow-corner WNS of -3.85 ns (TNS -1,012 ns), against -4.38 ns (TNS -1,190
+ns) at sign-off. Resistance barely matters: 1.5 and 2 times the LEF value
+moved WNS by 0.02 and 0.04 ns. The remaining 0.5 ns is consistent with
+detailed routes being longer than global routes.
+
+The same check shows the worst path's memory output pin and its first
+buffer about 380 um apart, which is where the 0.17 pF on that net comes
+from. This is run 3's target.
+
+#### Run 2c: calibrated wire capacitance (set 7 Dec 2026)
+
+`LAYERS_RC` set for all corners: resistance at the LEF-derived values,
+capacitance at 1.85 times them (Metal1 0.127, Metal2 0.172, Metal3 0.170,
+Metal4 0.170 fF/um). Run 2b's settings are kept.
+
+Mechanism: every estimate before sign-off (placement repair, clock-tree
+synthesis, the timing repairs after clock-tree synthesis and after global
+routing) now uses wire capacitance close to what extraction finds, so the
+repairs work from timing within about 0.5 ns of sign-off instead of 2 to 4
+ns.
+
+Expected movement: more buffering and upsizing in every repair step, so
+higher area and cell count, fewer slew and capacitance violations, and
+better slow-corner WNS and TNS; the memory clock to data time is fixed, so
+the corner will still fail. Clock-tree synthesis also sees realistic wire
+load, so clock skew and hold change; hold is repaired after global routing.
+More cells may make detailed routing harder, and run 2b's fast routing may
+not repeat.
+
+This is outside the five planned changes, but each of runs 3 to 5 relies
+on the repair steps seeing realistic timing, so it goes first.
+
 Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
 run 1), since faster edges shorten some short paths and no hold repair runs
 after this step; and the step's own log, as LibreLane marks it experimental

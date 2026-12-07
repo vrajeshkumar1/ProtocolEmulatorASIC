@@ -12,6 +12,15 @@
   "MAX_FANOUT_CONSTRAINT": 8,
   "//postgrt": "Run 2a (7 Dec 2026) turned on RUN_POST_GRT_DESIGN_REPAIR: the repair found 65 slew and 13 capacitance violations from global-route parasitics but inserted no buffers and resized no cells, so it is off again (docs/decisions.md). Run 2b turns on timing repair after global routing (OpenROAD.ResizerTimingPostGRT) with LibreLane's default margins.",
   "RUN_POST_GRT_RESIZER_TIMING": true,
+  "//rc": "Run 2c (7 Dec 2026): wire RC used by every estimate before sign-off. LibreLane's default takes it from the tech LEF, which gives about half the wire capacitance that sign-off extraction (OpenRCX) finds: on run 2b's routed design, global-route estimates total 197 pF against 360 pF in the sign-off SPEF, median ratio 1.92 per net. With capacitance scaled by 1.85 the estimate gives 365 pF and a slow-corner WNS of -3.85 ns against -4.38 ns at sign-off, instead of -0.17 ns. Resistance is left at the LEF values (doubling it moved WNS by 0.04 ns). Resistance is the LEF-derived default and capacitance 1.85 times it, in kOhm and pF per um; see docs/decisions.md.",
+  "LAYERS_RC": {
+    "*": {
+      "Metal1": {"res": 0.00084375, "cap": 0.00012725},
+      "Metal2": {"res": 0.000515, "cap": 0.00017209},
+      "Metal3": {"res": 0.000515, "cap": 0.00017020},
+      "Metal4": {"res": 0.000515, "cap": 0.00016981}
+    }
+  },
   "PL_TARGET_DENSITY_PCT": 60,
   "//synth": "Synthesis recipe. The first four-engine run used DELAY 4 (not set here, so the flow's own default) and got 0.497 mm2 of cells including 9,559 buffers; AREA 0 gives 0.41 mm2 with almost none, and the tile has too little routing room for the larger netlist (three routing layers, of which only Metal3 runs left to right).",
   "SYNTH_STRATEGY": "AREA 0",
