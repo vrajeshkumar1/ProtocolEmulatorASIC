@@ -539,6 +539,55 @@ routing may need more passes, and run 1's first round already used all 64.
 routing stops at the first pass with no violations, and a run that hits
 the ceiling unconverged costs a full rerun.
 
+#### Run 2a, result (AWS, 7 Dec 2026): stopped at detailed routing
+
+The run stopped at the start of detailed routing, after 31 minutes, with
+`drt.tcl, 107 Wrong number of arguments: utl::warn tool id msg`. OpenROAD's
+`detailed_route` caps `-droute_end_iter` at 64 and is meant to warn and
+continue above that; the installed version calls `utl::warn` with the
+wrong arguments, so the value of 100 ended the run instead. 64 is therefore
+the most passes available, and `DRT_OPT_ITERS` is back at 64.
+
+The repair step itself had already run (`43-openroad-repairdesignpostgrt`,
+20 minutes). With parasitics from the global routes it found 65 slew and
+13 capacitance violations, fewer than sign-off reports after detailed
+routing, and finished with "Remaining 0" after inserting no buffers and
+resizing no cells (area +0.0%, displacement 0 in the following detailed
+placement). The netlist after the step is the same as before it, so
+finishing the run would have reproduced run 1 apart from a second global
+route. The log also has `EST-0026` warnings ("Missing route to pin") up to
+the message limit of 1,000, covering 144 nets in the printed part, so some
+nets had no global-route parasitics during the repair. Why the repair made no changes is not yet
+established; it is the same pattern as the repair after placement, which
+only ever inserted `buf_1` and never resized, and is taken up with run 3.
+
+Decision: `RUN_POST_GRT_DESIGN_REPAIR` is turned off again, so that run 2b
+changes one thing relative to run 1.
+
+#### Run 2b: timing repair after global routing (set 7 Dec 2026)
+
+`RUN_POST_GRT_RESIZER_TIMING` on, on top of run 1's settings.
+
+Report lines behind it: the setup repair after clock-tree synthesis (run
+1, `39-openroad-resizertimingpostcts`) started from 886 failing endpoints
+and a WNS of -0.44 ns, then stopped with "Unable to repair all setup
+violations" after resizing 2 cells and inserting 1 buffer. Sign-off after
+routing reports -4.17 ns at the slow corner, so the repair worked from
+parasitics that understated the problem by several nanoseconds. On the
+worst path, four `buf_1` in series after the memory output take 2.8 ns.
+
+Mechanism: `OpenROAD.ResizerTimingPostGRT` re-runs global routing,
+estimates parasitics from it, then runs `repair_timing -setup` (margin
+0.025 ns, at most 50% more buffers) followed by `repair_timing -hold`
+(margin 0.05 ns). It can resize cells, insert or remove buffers and clone
+gates on failing paths.
+
+Expected movement: some slow-corner setup gain if it upsizes the `buf_1`
+chains; the memory's 6.9 ns clock-to-data does not change, so the corner
+will still fail. Hold is repaired in the same step, so fast-corner hold
+should stay met. If this step also makes no changes, the cause is likely
+shared with run 2a and is looked at before any further runs.
+
 Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
 run 1), since faster edges shorten some short paths and no hold repair runs
 after this step; and the step's own log, as LibreLane marks it experimental
