@@ -422,6 +422,37 @@ against `local_build/metrics.json` and the netlist on 6 Dec 2026:
 Run 1 also carries a measurement-only change, which does not alter the
 layout: the power-grid check repeated after the stripes are extended (below).
 
+#### Run 1, first attempt (AWS, 6 Dec 2026): stopped during routing
+
+Compared with the baseline run at the same steps:
+
+| Measure, after global routing | Baseline | Run 1 |
+|---|---|---|
+| Max-fanout violations | 275 | 141 |
+| Max-slew violations, typical corner | 22 | 21 |
+| Max-capacitance violations, typical corner | 3 | 5 |
+| Cells | 27,548 | 27,629 (+81) |
+| Standard-cell area | 367,416 um2 | 367,824 um2 (+0.1%) |
+| Global-route wire length | 2,477,282 um | 2,509,444 um (+1.3%) |
+| Metal3 usage in global routing | 51.85% | 52.04% |
+| First detailed-routing round | 0 at pass 39 | 72 at pass 39, 24 at pass 40 |
+
+The fanout change did what it was meant to: 134 fewer fanout violations,
+against an expected 152, and the remaining 141 are mostly the 128
+clock-tree leaves. It does not change the slew or capacitance counts, which
+are the electrical checks behind the fanout guideline, and the extra
+buffers made detailed routing slower to converge. The slow-corner effect is
+not visible yet: the timing step between placement and detailed routing
+(`OpenROAD.STAMidPNR`) analyses only the typical corner. The run was
+stopped when the antenna-repair round restarted routing at pass 0, so it
+has no final result.
+
+Second attempt: `DRT_OPT_ITERS` back to LibreLane's default of 64 (it had
+been set to 40). Routing stops at the first pass with no violations, so the
+higher limit only costs time when routing has not converged, and the run
+is left to finish all antenna-repair rounds, whose last round gives the
+final result.
+
 ### Power-grid check
 
 The 913,193 in the metrics is stale. LibreLane's own check runs inside
