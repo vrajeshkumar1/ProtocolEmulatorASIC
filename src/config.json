@@ -12,8 +12,6 @@
   "MAX_FANOUT_CONSTRAINT": 8,
   "//postgrt": "Run 2a (7 Dec 2026) turned on RUN_POST_GRT_DESIGN_REPAIR: the repair found 65 slew and 13 capacitance violations from global-route parasitics but inserted no buffers and resized no cells, so it is off again (docs/decisions.md). Run 2b turns on timing repair after global routing (OpenROAD.ResizerTimingPostGRT) with LibreLane's default margins.",
   "RUN_POST_GRT_RESIZER_TIMING": true,
-  "//wirelen": "Run 3 (8 Dec 2026): the repair after placement splits any net longer than 300 um with buffers (default 0, off). At sign-off in run 2c, memory inputs were driven over long nets by single-strength gates (u_mem2/A_ADDR[4]: a22oi_1 about 420 um away, 0.14 pF). In a local rerun of the repair step on run 2c's placement it added 1,256 buffers, mostly buf_4 and buf_2, and improved the estimated worst slack from -2.08 to -1.30 ns. See docs/decisions.md.",
-  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
   "//rc": "Run 2c (7 Dec 2026): wire RC used by every estimate before sign-off. LibreLane's default takes it from the tech LEF, which gives about half the wire capacitance that sign-off extraction (OpenRCX) finds: on run 2b's routed design, global-route estimates total 197 pF against 360 pF in the sign-off SPEF, median ratio 1.92 per net. With capacitance scaled by 1.85 the estimate gives 365 pF and a slow-corner WNS of -3.85 ns against -4.38 ns at sign-off, instead of -0.17 ns. Resistance is left at the LEF values (doubling it moved WNS by 0.04 ns). Resistance is the LEF-derived default and capacitance 1.85 times it, in kOhm and pF per um; see docs/decisions.md.",
   "LAYERS_RC": {
     "*": {
@@ -24,8 +22,8 @@
     }
   },
   "PL_TARGET_DENSITY_PCT": 60,
-  "//synth": "Synthesis recipe. The first four-engine run used DELAY 4 (not set here, so the flow's own default) and got 0.497 mm2 of cells including 9,559 buffers; AREA 0 gives 0.41 mm2 with almost none, and the tile has too little routing room for the larger netlist (three routing layers, of which only Metal3 runs left to right).",
-  "SYNTH_STRATEGY": "AREA 0",
+  "//synth": "Synthesis recipe. The first four-engine run used DELAY 4 (not set here, so the flow's own default) and got 0.497 mm2 of cells including 9,559 buffers; AREA 0 gives 0.41 mm2 with almost none, and the tile has too little routing room for the larger netlist (three routing layers, of which only Metal3 runs left to right). Run 4 (8 Dec 2026) returns to DELAY 4: routing now has room (run 2c converged in 25 passes), and in a local comparison with the same buffering the DELAY 4 netlist meets the slow corner without wires (+0.10 ns) where AREA 0 misses by 2.72 ns, for about 13% more cell area. See docs/decisions.md.",
+  "SYNTH_STRATEGY": "DELAY 4",
   "//routability": "On. Global placement inflates cells where it predicts routing congestion. It made detailed placement fail on the first four-engine design, which was larger; on the present one it completes, and after six routing passes the violation count was 5,849 against 20,278 without it.",
   "PL_ROUTABILITY_DRIVEN": true,
   "//drt": "Increased to 40 after 25 runs ended at 37 timing violations and falling. Back to LibreLane's default of 64 on 6 Dec 2026: with MAX_FANOUT_CONSTRAINT 8 the first routing round ended at 24 violations after 40 passes (72 at pass 39), where the baseline reached 0 at pass 39. Routing stops at the first pass with 0 violations, so the higher limit costs nothing when it converges earlier. 64 is also OpenROAD's ceiling: detailed_route caps -droute_end_iter at 64, and with 100 the installed version stopped with a Tcl error instead of capping it (run 2a, 7 Dec 2026).",

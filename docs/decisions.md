@@ -815,6 +815,140 @@ An attempt to test design repair after global routing locally with the
 calibrated wire model did not finish: global routing alone took over 15
 minutes here.
 
+#### Run 3, result (AWS, 8 Dec 2026): failed on hold
+
+The flow ran to the end and wrote its outputs, but LibreLane's hold checker
+found violations, so the harden command returned an error.
+
+| Measure | Run 2c | Run 3 |
+|---|---|---|
+| Setup, slow corner: WNS / TNS / failing | -1.63 ns / -23.1 ns / 68 | -1.53 ns / -45.6 ns / 150 |
+| Hold WNS, fast / typical / slow | 0.013 / 0.220 / 0.577 ns | -0.261 / -0.007 / 0.454 ns |
+| Hold violations, fast / typical | 0 / 0 | 93 / 3 |
+| Max slew, slow / typical / fast | 366 / 104 / 75 | 131 / 65 / 23 |
+| Max capacitance, slow / typical / fast | 80 / 81 / 83 | 34 / 35 / 35 |
+| Max fanout | 158 | 140 |
+| Standard-cell area | 371,968 um2 | 387,380 um2 (+4.1%) |
+| Delay cells in netlist | 2,030 | 2,149 |
+| DRC, LVS, antenna, power grid | clean | clean |
+| Static IR drop, worst | 1.27 mV | 0.30 mV |
+| Runtime | 1.1 h | 2.6 h (routing 1.5 h) |
+
+The repeaters did what they were for: slew and capacitance violations fell
+by about 60%. They also made the paths into the memories and into the
+FIFO clock gates faster at the fast corner, and those paths had almost no
+hold margin in run 2c. The worst hold failures are the clock gates in
+engine 2's transmit FIFO (-0.26 ns) and data inputs of `u_mem2` (-0.23
+ns).
+
+Both endpoint types are clocked from the macro branch of the clock tree,
+which arrives later than the register branch: at the slow corner `u_mem3`
+is clocked at 2.01 ns and a typical capture flop at 1.47 ns, and at the
+fast corner the clock gates in engine 2 are clocked about 0.45 ns after the
+flops that feed them. Clock-tree synthesis inserted 22 delay buffers to
+balance the two branches (5 in front of `u_mem3`, 0.54 ns at the slow
+corner), the same number as in run 2c. On top of that skew come the 0.25
+ns clock uncertainty and the memory's own hold time (0.24 ns on
+`A_DIN[9]` at the fast corner).
+
+The hold repair after global routing found 94 violating endpoints, inserted
+10 hold buffers and reported a worst hold slack of +0.055 ns; sign-off
+found -0.26 ns on the same netlist. Timing the finished design here with a
+fresh global-route estimate reproduces sign-off within 0.01 ns for setup
+and hold, so the repair step's view was wrong at the time it ran, most
+likely on the nets its own setup repair had just changed (the log again
+has `EST-0026`, missing routes, on new hold buffers).
+
+Local repair tests on run 3's finished design, using that estimate:
+
+| Hold repair settings | Slow-corner setup WNS / TNS | Fast-corner hold WNS |
+|---|---|---|
+| none (sign-off state) | -1.54 / -36.9 ns | -0.265 ns |
+| margin 0.05 ns (current) | -1.54 / -56.0 ns | -0.056 ns, `u_mem2/A_ADDR` left failing |
+| margin 0.05 ns, setup violations allowed | -2.04 / -147 ns | +0.052 ns |
+| margin 0.35 ns, setup violations allowed | -5.52 / -728 ns | +0.350 ns |
+
+The remaining conflict is on `u_mem2`'s address inputs: they are setup
+critical at the slow corner and hold critical at the fast corner, so with
+the faster wiring they cannot meet both. Fixing hold this way costs 0.5 ns
+or more of slow-corner WNS, which undoes run 3's gain and more.
+
+Decision: `DESIGN_REPAIR_MAX_WIRE_LENGTH` is removed again, so the
+configuration is back to run 2c, which met hold. `local_build/` stays at
+run 2c. No rerun is needed for that.
+
+The common factor in the remaining setup failures and in the hold
+conflict is the clock skew between the macro and register branches of the
+clock tree. All but 3 failing setup paths start at a memory, where a later
+memory clock costs setup directly, and the hold failures are at endpoints
+on the late branch. Making the macro branch earlier would help both;
+the CTS settings that control this (`CTS_DELAY_BUFFER_DERATE_PCT` and the
+macro clustering options) are the next thing to look at, before another
+run.
+
+#### Where the slow-corner time goes, and run 4 (8 Dec 2026)
+
+Clock-tree options checked first, by rerunning clock-tree synthesis here
+on run 2c's placed design (25 s per run):
+
+| CTS option | Delay buffers | Slow-corner setup WNS (placement estimate) | Fast-corner hold WNS |
+|---|---|---|---|
+| current | 26 | -2.37 ns | -0.28 ns |
+| `-delay_buffer_derate` 0, 0.01 or 0.5 | 26 | unchanged | unchanged |
+| `-no_insertion_delay` | 0 | -2.44 ns | -0.23 ns |
+| `-balance_levels` | 26 | unchanged | unchanged |
+
+The derate option documented to control the delay buffers has no effect in
+this OpenROAD version, and removing the buffers another way moves setup and
+hold by under 0.1 ns. The clock tree is not where the large gain is.
+
+Run 2c's worst path at the slow corner, by component: 1.51 ns clock to the
+memory, 5.50 ns memory clock to data, 4.68 ns in 11 fanout and repair
+buffers, 7.25 ns in 18 logic gates, and 0.21 ns of wire. Wire is small
+after the capacitance calibration, so moving the memory blocks would gain
+little on this path. The buffers and logic, 11.9 ns between them, come
+from the synthesized netlist: `AREA 0` maps for minimum area and leaves
+high-fanout instruction bits to the buffer trees built after placement.
+
+Synthesis recipes compared here: each netlist was synthesized with the
+run's own synthesis script and settings, buffered with `repair_design` (no
+placement, so no wire), and timed at the slow corner on flip-flop data
+inputs.
+
+| Recipe | Worst flip-flop slack | TNS | Failing | Cells | Area after buffering (incl. memories) |
+|---|---|---|---|---|---|
+| `AREA 0` (current) | -2.72 ns | -635 ns | 483 | 20,699 | 0.516 mm2 |
+| `DELAY 0` | -4.70 ns | -1,497 ns | 538 | 20,845 | 0.539 mm2 |
+| `DELAY 1` | -4.63 ns | -1,789 ns | 711 | 20,544 | 0.535 mm2 |
+| `DELAY 2` | -5.79 ns | -1,973 ns | 594 | 20,754 | 0.536 mm2 |
+| `DELAY 3` | -3.62 ns | -971 ns | 544 | 20,538 | 0.537 mm2 |
+| `DELAY 4` | +0.10 ns | 0 | 0 | 24,916 | 0.565 mm2 |
+
+The memory-to-flip-flop paths confirm it: from `u_mem3` the worst is -1.55
+ns with `AREA 0` and +2.30 ns with `DELAY 4`. `DELAY 4` restructures the
+logic for depth (repeated `&if -g` and `&synch2` passes in ABC). The
+absolute numbers leave out wires and the timing repair the flow does, so
+only the difference of about 2.8 ns is meaningful.
+
+`DELAY 4` was the recipe of the first four-engine run, which did not
+route (0.497 mm2 of cells, 9,559 buffers, Metal3 overloaded). This netlist
+has 4,521 synthesis buffers and about 13% more cell area than run 2c's
+netlist would have after the same buffering; run 3 routed with 4% more
+area than run 2c in 57 passes, and the Metal3 capacity problem was fixed
+afterwards by the power-stripe change.
+
+#### Run 4: `SYNTH_STRATEGY` `DELAY 4` (set 8 Dec 2026)
+
+On top of run 2c's settings (calibrated `LAYERS_RC`, timing repair after
+global routing, fanout limit 8, no wire-length limit).
+
+Expected movement: a large slow-corner setup gain, possibly meeting it;
+about 13% more standard-cell area; more cells for detailed routing. Hold
+is the main risk: shorter logic paths reach the memories and clock gates
+earlier, and run 3 showed that the repair after global routing can
+misjudge hold on those endpoints. If routing does not converge or hold
+fails, run 2c stays in `local_build/`.
+
 Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
 run 1), since faster edges shorten some short paths and no hold repair runs
 after this step; and the step's own log, as LibreLane marks it experimental
