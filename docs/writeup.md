@@ -260,6 +260,13 @@ steps were:
    standard cells out of a narrow band along the memory blocks' pin edges,
    which had caused violations that stayed in one place run after run.
 
+Once it routed, the largest timing gain came from the wire model used
+during placement and repair. Those steps took wire capacitance from the
+technology file, which gives about half of what sign-off extraction finds,
+so they worked from timing several nanoseconds better than the real
+result. Setting the capacitance per layer to match the extraction cut the
+slow-corner shortfall from 4.2 ns to 1.6 ns.
+
 The last runs took longer than GitHub's six-hour job limit, so the layout
 is hardened locally with the same Tiny Tapeout flow [12], and the GDS
 workflow publishes the committed result.
@@ -271,9 +278,10 @@ timing is met at every corner. Setup timing is met at 60 MHz at the typical
 (1.2 V, 25 C) and fast corners.
 
 At the slow corner (1.08 V, 125 C, slow silicon) the worst path misses by
-4.2 ns, which limits the chip to about 48 MHz there. The path starts at
-the 512-word memory block, which at that corner takes 6.9 ns from clock to
-data, before the instruction decode that follows. Closing it at 60 MHz
+1.6 ns, which limits the chip to about 55 MHz there. All 68 failing paths
+start at a memory block's read output, most of them at engine 3's 256-word
+block, which at that corner takes 5.5 ns from clock to data, and run
+through the instruction decode that follows. Closing it at 60 MHz
 would need a register after the memory read, which adds a tick to every
 instruction and changes the timing of every program, so the design is
 specified for 60 MHz at typical conditions. The process provides timing

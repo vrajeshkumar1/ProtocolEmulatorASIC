@@ -12,6 +12,8 @@
   "MAX_FANOUT_CONSTRAINT": 8,
   "//postgrt": "Run 2a (7 Dec 2026) turned on RUN_POST_GRT_DESIGN_REPAIR: the repair found 65 slew and 13 capacitance violations from global-route parasitics but inserted no buffers and resized no cells, so it is off again (docs/decisions.md). Run 2b turns on timing repair after global routing (OpenROAD.ResizerTimingPostGRT) with LibreLane's default margins.",
   "RUN_POST_GRT_RESIZER_TIMING": true,
+  "//wirelen": "Run 3 (8 Dec 2026): the repair after placement splits any net longer than 300 um with buffers (default 0, off). At sign-off in run 2c, memory inputs were driven over long nets by single-strength gates (u_mem2/A_ADDR[4]: a22oi_1 about 420 um away, 0.14 pF). In a local rerun of the repair step on run 2c's placement it added 1,256 buffers, mostly buf_4 and buf_2, and improved the estimated worst slack from -2.08 to -1.30 ns. See docs/decisions.md.",
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
   "//rc": "Run 2c (7 Dec 2026): wire RC used by every estimate before sign-off. LibreLane's default takes it from the tech LEF, which gives about half the wire capacitance that sign-off extraction (OpenRCX) finds: on run 2b's routed design, global-route estimates total 197 pF against 360 pF in the sign-off SPEF, median ratio 1.92 per net. With capacitance scaled by 1.85 the estimate gives 365 pF and a slow-corner WNS of -3.85 ns against -4.38 ns at sign-off, instead of -0.17 ns. Resistance is left at the LEF values (doubling it moved WNS by 0.04 ns). Resistance is the LEF-derived default and capacitance 1.85 times it, in kOhm and pF per um; see docs/decisions.md.",
   "LAYERS_RC": {
     "*": {

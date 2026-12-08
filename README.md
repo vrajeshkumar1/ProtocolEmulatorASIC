@@ -20,7 +20,7 @@ instruction set, verification, layout and hardware results in one place.
 - **RTL**: complete; passes the single-engine and whole-chip test suites at
   RTL and on the gate-level netlist of the layout.
 - **Layout**: passes routing, antenna, DRC and LVS. Meets 60 MHz at the
-  typical and fast corners; the slow corner limits it to about 48 MHz
+  typical and fast corners; the slow corner limits it to about 55 MHz
   (writeup, section 6.3). Work on that and on the remaining electrical
   warnings is ongoing.
 - **FPGA prototype**: the same RTL runs on a PYNQ-Z2 board; the host link,

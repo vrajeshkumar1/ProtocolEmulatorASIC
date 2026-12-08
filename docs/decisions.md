@@ -706,6 +706,115 @@ not repeat.
 This is outside the five planned changes, but each of runs 3 to 5 relies
 on the repair steps seeing realistic timing, so it goes first.
 
+#### Run 2c, result (AWS, 7 Dec 2026)
+
+The flow completed.
+
+| Measure | Run 1 | Run 2b | Run 2c |
+|---|---|---|---|
+| Setup, slow corner: WNS / TNS / failing | -4.17 ns / -1,395 ns / 768 | -4.38 ns / -1,190 ns / 730 | -1.63 ns / -23.1 ns / 68 |
+| Setup, typical and fast corners | met | met | met |
+| Hold WNS, fast / typical / slow | 0.055 / 0.266 / 0.603 ns | 0.064 / 0.241 / 0.565 ns | 0.013 / 0.220 / 0.577 ns |
+| Max fanout | 156 | 154 | 158 |
+| Max slew, slow / typical / fast | 273 / 80 / 67 | 523 / 81 / 61 | 366 / 104 / 75 |
+| Max capacitance, slow / typical / fast | 96 / 96 / 98 | 108 / 109 / 111 | 80 / 81 / 83 |
+| Delay cells in netlist / on failing paths | 2,048 / 130 | 2,166 / 131 | 2,030 / 12 |
+| Standard-cell area | 368,183 um2 | 370,310 um2 | 371,968 um2 (+1.0% on run 1) |
+| Routed wire length | 1,868,864 um | 1,913,216 um | 1,900,131 um |
+| Detailed routing | 3 rounds, first to pass 64 | 3 rounds | 2 rounds, about 17 and 8 passes |
+| DRC (KLayout), LVS, antenna, power grid | clean | clean | clean |
+| Static IR drop, worst | 0.57 mV | 0.97 mV | 1.27 mV |
+| Runtime | 8.5 h | 1.5 h | 1.1 h |
+
+The slow-corner maximum frequency goes from about 48 MHz to about 55 MHz.
+All 68 failing paths start at a memory read output: 50 at `u_mem3`
+(engine 3, 256 words), 11 at `u_mem0` and 7 at `u_mem2`. The worst path
+leaves `u_mem3` (5.50 ns clock to data, 0.04 pF on the output net) through
+a chain of four `buf_1` fanout buffers, then the instruction decode. The
+512-word block is no longer the worst start point.
+
+What is worse than run 1: slew violations at all three corners, three more
+fanout violations, and fast-corner hold slack down to 0.013 ns. Hold is
+still met at every corner, but with little margin; any later run that
+moves cells on short paths is checked for it.
+
+Decision: run 2c replaces run 1 in `local_build/`, as a second exception to
+the every-count rule, since it removes about 60% of the slow-corner
+shortfall and 98% of its TNS and is clean on every sign-off check. The
+calibrated `LAYERS_RC` stays as the base for later runs.
+
+Next, per the plan, is run 3: the `buf_1` fanout chains on memory outputs
+are still on the worst paths, so why the repairs never upsize them is
+checked in the LibreLane and OpenROAD settings before anything is changed.
+
+#### Why the fanout buffers are `buf_1` (checked 8 Dec 2026)
+
+Nothing in the settings restricts buffer size. The PDK's excluded-cell
+list does not name any buffer, and the libraries mark none as
+`dont_use`. In run 2c's netlist the fanout buffers are 3,141 `buf_1`, 90
+`buf_2`, 30 `buf_4` and 14 `buf_8`, and other repair buffers are mostly
+`buf_2` to `buf_8`.
+
+The `buf_1` trees come from `repair_design` after placement, which builds a
+tree for every net over the fanout limit (955 nets in run 2c) and sizes
+its buffers only to meet the slew, capacitance and fanout limits, not for
+timing. Upsizing for timing is left to `repair_timing`. After global
+routing in run 2c, `repair_timing` resized 293 cells up and inserted 211
+buffers, and stopped at -0.64 ns in its own view, with its worst endpoints
+at memory address inputs (`u_mem0/A_ADDR[6]`, `u_mem2/A_ADDR[7]`). The
+four-`buf_1` chain on the sign-off worst path was not among its worst
+paths, because the global-route estimate still differs from sign-off by
+about 1 ns.
+
+#### Why memory pins have slew violations (checked 8 Dec 2026)
+
+At the typical corner, 111 of 185 slew violations are memory pins: data,
+byte-mask, address and enable inputs, plus data outputs that drive a heavy
+first net. The worst, `u_mem2/A_ADDR[4]` (1.58 ns against a 0.48 ns
+limit), is driven by an `a22oi_1` about 420 um from the pin through 0.14
+pF of wire; `u_mem2/A_WEN` is driven by a `nand2_1` about 400 um away
+through 0.19 pF. The address and enable logic sits with the engine, near
+the middle of the tile, and its last gate drives the whole wire to the
+memory's pin edge. A buffer placed at the memory pin would not help these
+inputs, since the long wire is on the driver's side of it; the wire itself
+needs repeaters or a stronger driver.
+
+The data outputs no longer have this problem after run 2c: with the
+calibrated wire model the first buffer sits next to the pin (0.04 pF on
+the worst path's output net, from 0.17 pF in run 2b).
+
+#### Run 3: repeaters on long wires (set 8 Dec 2026)
+
+`DESIGN_REPAIR_MAX_WIRE_LENGTH` 300 um (default 0, off), on top of run 2c.
+
+Mechanism: the repair after placement splits every net longer than 300 um
+with buffers, sized by the repair, so no gate drives more than about 300
+um of wire. This covers the memory input nets above, the long nets from
+the memory outputs to the decode logic, and long nets elsewhere.
+
+Local check: the repair step was rerun on run 2c's placement with the
+calibrated wire model. Without a limit it inserts 3,690 buffers and the
+estimated worst slack is -2.08 ns; with 400, 300 and 200 um it inserts
+4,297, 4,946 and 6,648 buffers, and the estimate improves to -1.48, -1.30
+and -1.11 ns. 300 um adds 1,256 buffers (mostly `buf_4` and `buf_2`,
+about 16,500 um2, roughly 4% of standard-cell area). 200 um doubles that
+for 0.2 ns more, with more risk to routing. These estimates use an ideal
+clock and placement parasitics, so they show direction, not sign-off
+values. The local rerun did not reproduce the run's netlist exactly (it
+found 311 slew violations where the run found 217), and in it the
+specific `u_mem2` address and enable nets were already buffered after
+placement, so whether this change fixes those particular pins is only
+known from the run.
+
+Expected movement: fewer slew and capacitance violations, slow-corner WNS
+and TNS better; about 4% more area; more cells for detailed routing.
+Fast-corner hold (0.013 ns in run 2c) is checked, since repeaters change
+delays on short paths too; hold is repaired after global routing.
+
+An attempt to test design repair after global routing locally with the
+calibrated wire model did not finish: global routing alone took over 15
+minutes here.
+
 Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
 run 1), since faster edges shorten some short paths and no hold repair runs
 after this step; and the step's own log, as LibreLane marks it experimental
