@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated 7 December 2026. Each entry says what was decided and why, so the
+Last updated 13 December 2026. Each entry says what was decided and why, so the
 reasoning does not have to be reconstructed later.
 
 ## Settled
@@ -948,6 +948,140 @@ is the main risk: shorter logic paths reach the memories and clock gates
 earlier, and run 3 showed that the repair after global routing can
 misjudge hold on those endpoints. If routing does not converge or hold
 fails, run 2c stays in `local_build/`.
+
+#### Run 4 status and next steps (9 Dec 2026)
+
+Run 4 was stopped before it finished, for lack of cloud credits to leave it
+running overnight; its results are logged when the partial reports are in.
+To do next:
+
+1. Run 4 again (`SYNTH_STRATEGY` `DELAY 4` on run 2c's settings) to
+   completion.
+2. Then, as its own run, the slew, capacitance and fanout repair after
+   global routing (`RUN_POST_GRT_DESIGN_REPAIR`). In run 2a it made no
+   changes, but that was before the wire capacitance was calibrated. The
+   repair after placement is the only slew and capacitance repair in the
+   flow, so violations created later (timing-repair resizing, hold and
+   clock-tree buffers, routes longer than estimated) are never revisited.
+
+Slew and capacitance violations only produce warnings in this flow:
+`MAX_SLEW_VIOLATION_CORNERS` and `MAX_CAP_VIOLATION_CORNERS` match no
+corners, setup fails the flow only at the typical corner, and hold fails it
+at every corner. A pin over its slew limit is timed by extrapolation: the
+memory libraries' timing tables stop at 0.476 ns input transition at the
+typical corner, which is also their `max_transition`. For example, the
+512-word block's address setup time at that corner rises from 0.20 ns to
+0.61 ns across the table, and `u_mem2/A_ADDR[4]` was at 1.58 ns in run 2c,
+well past the last measured point.
+
+#### Run 4, partial result (AWS, stopped 9 Dec 2026)
+
+The run was stopped during detailed routing. Everything up to the timing
+repair after global routing finished; the comparison below is with run 2c
+at the same steps (same step numbers, same settings apart from the
+synthesis recipe).
+
+| Measure | Run 2c (`AREA 0`) | Run 4 (`DELAY 4`) |
+|---|---|---|
+| Synthesized cell area (Yosys) | 284,648 um2 | 331,413 um2 (+16%) |
+| Buffers added by the repair after placement | 3,474 | 618 |
+| Hold buffers added after clock-tree synthesis | 33 | 1,634 (+4.5% area) |
+| Standard-cell area after the repairs (step 46) | 371,745 um2 | 389,221 um2 (+4.7%) |
+| Cells after the repairs | 27,859 | 27,579 |
+| Estimated wire length after placement | 1.38 m | 1.77 m (+28%) |
+| Global-route wire length | 2.50 m | 3.67 m (+47%) |
+| Global-route overflow (Metal2 / Metal3 / Metal4) | 1 / 36 / 3 | 783 / 4,762 / 141 |
+| Global-route layer usage (Metal2 / Metal3 / Metal4) | 46% / 52% / 21% | 69% / 71% / 30% |
+| Slow-corner setup seen by the timing repair after global routing, at its start | WNS -5.53 ns, TNS -1,301 ns, 1,645 endpoints | WNS -2.10 ns, TNS -129 ns, 1,029 endpoints |
+| Detailed routing, first round | 0 violations at pass 17 | 1,280 after all 64 passes |
+| Detailed routing, second round | 0 at pass 8 | 2,337 at pass 50, when stopped |
+| Runtime: post-CTS repair / global route / post-GRT repair | 1.5 / 3.7 / 26 min | 6.2 / 17.6 / 42 min |
+
+Timing: at the same point in the flow and with the same estimate, the
+`DELAY 4` netlist starts the post-routing timing repair 3.4 ns better on
+WNS and with a tenth of the TNS, in line with the local comparison (about
+2.8 ns). Sign-off timing for run 4 is not available, since the run did not
+reach it.
+
+Routing: the `DELAY 4` netlist has about the same number of cells after the
+repairs but 28% more wire after placement, from the restructured logic
+connecting more widely across the engines. Global routing then overflowed
+by 5,686 units, mostly on Metal3, the only left-to-right layer, and
+detailed routing did not converge. Of the 1,280 violations left after the
+first round, 1,153 are shorts and 127 spacing errors (Metal4 593, Metal2
+351, Metal3 336), clustered at the right edge of the tile (x above
+1,150 um) at y = 100 to 150 um and y = 550 to 600 um, near the pin edges of
+the two right-hand memory blocks, and at the bottom left (x = 200 to
+400 um, y = 0 to 50 um). This is the same failure as the first four-engine
+run with `DELAY 4`: the restructured netlist does not fit the routing
+resources of this floorplan.
+
+Hold: the faster logic made fast-corner hold much worse before repair, and
+the repair after clock-tree synthesis added 1,634 hold buffers against 33
+in run 2c, which also adds to the routing load.
+
+Decision: `SYNTH_STRATEGY` is back to `AREA 0`. A delay-oriented netlist
+would need more routing room than the tile has: a larger tile, fewer
+engines, or synthesis that restructures only the instruction decode after
+each memory read (the paths that fail) rather than the whole design. None
+of these is set up.
+
+#### Run 5: slew, capacitance and fanout repair after global routing (set 13 Dec 2026)
+
+`RUN_POST_GRT_DESIGN_REPAIR` on, on top of run 2c's settings; it is the
+only difference from run 2c.
+
+Reason: the repair after placement is the only slew and capacitance repair
+in the flow, and the timing repairs, hold buffers, clock-tree buffers and
+longer-than-estimated routes after it leave violations nobody revisits:
+run 2c ended with 366 slew violations at the slow corner, 104 at the
+typical corner (111 of the 185 typical-corner pins in the violator list
+are memory pins) and 80 capacitance violations per corner. In run 2a the
+same step found 65 slew and 13 capacitance violations and changed nothing,
+but it was working from the uncalibrated wire model, which made those nets
+look about half as loaded as they are.
+
+Mechanism: the step re-runs global routing, estimates parasitics from the
+global routes, and runs `repair_design` with 10% slew and capacitance
+margins at every corner, then legalises and routes globally again. It runs
+before the timing repair after global routing, so that repair, including
+its hold repair, sees the buffered nets.
+
+Expected movement: fewer slew and capacitance violations at sign-off,
+especially on long nets into the memories; small changes to setup either
+way. The risk, from run 3, is hold: buffering the long nets into the
+memories made those paths faster and broke fast-corner hold, and the hold
+repair after global routing misjudged those endpoints. If hold fails, the
+remaining option is a larger hold margin limited to those endpoints, which
+LibreLane does not offer directly.
+
+Not tested locally: this session's container was replaced, and the layout
+tools and PDK used for the earlier local checks are no longer installed.
+
+#### Before run 5: comparing every synthesis recipe (set 13 Dec 2026)
+
+Only `AREA 0` and `DELAY 4` have been through full runs; `DELAY 0` to `3`
+were compared locally on timing only, and `AREA 1` to `4` not at all. The
+recipes are separate ABC command sequences, not levels of one setting
+(LibreLane's `construct_abc_script.py`), so no ranking can be assumed.
+`tools/synth_explore.sh` compares them in two stages:
+
+1. `synth`: LibreLane's `SynthesisExploration` flow, which synthesizes
+   with `AREA 0` to `3` and `DELAY 0` to `4` and times each netlist before
+   placement (gates, area, worst register-to-register setup slack, worst
+   setup slack, TNS). The project's power-grid steps are removed from the
+   copy of the config it uses, since this flow stops before them. Caveat:
+   with no placement there is no fanout buffering, so recipes that buffer
+   inside ABC (`AREA 3`, `DELAY 4`) are favoured.
+2. `route <recipes>`: the normal flow up to global routing for chosen
+   recipes, summarised by `tools/synth_explore_summary.py`: synthesized
+   and placed cell area, estimated wire after placement, hold buffers after
+   clock-tree synthesis, global-route wire length and overflow per layer.
+   This is the check that would have caught run 4 (28% more wire after
+   placement, overflow 5,686 against 40).
+
+A recipe replaces `AREA 0` only if it times better in stage 1 and its
+overflow in stage 2 is close to `AREA 0`'s.
 
 Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
 run 1), since faster edges shorten some short paths and no hold repair runs
