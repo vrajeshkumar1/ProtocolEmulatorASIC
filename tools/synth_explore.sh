@@ -29,6 +29,7 @@ c["meta"] = {"flow": "SynthesisExploration"}
 json.dump(c, open("src/config_synthx.json", "w"), indent=2)
 PY
     rm -rf runs/synthx
+    mkdir -p runs/synthx   # LibreLane requires the folder to exist
     $LL --run-tag synthx --force-run-dir runs/synthx --flow SynthesisExploration src/config_synthx.json
     echo
     echo "Table saved in runs/synthx/summary.rpt"
@@ -39,14 +40,15 @@ route)
     for s in "$@"; do
         tag="grt_${s// /_}"
         rm -rf "runs/$tag"
+        mkdir -p "runs/$tag"
         echo "=== $s -> runs/$tag"
         $LL --run-tag "$tag" --force-run-dir "runs/$tag" -T OpenROAD.GlobalRouting \
             -c "SYNTH_STRATEGY=$s" src/config_merged.json || echo "!!! $s stopped with an error, see runs/$tag/flow.log"
     done
-    python3 tools/synth_explore_summary.py runs/grt_* | tee runs/grt_summary.txt
+    python3 tools/synth_explore_summary.py runs/grt_*/ | tee runs/grt_summary.txt
     ;;
 summary)
-    python3 tools/synth_explore_summary.py runs/grt_* | tee runs/grt_summary.txt
+    python3 tools/synth_explore_summary.py runs/grt_*/ | tee runs/grt_summary.txt
     ;;
 *)
     sed -n '4,10p' "$0"; exit 1 ;;

@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated 13 December 2026. Each entry says what was decided and why, so the
+Last updated 26 December 2026. Each entry says what was decided and why, so the
 reasoning does not have to be reconstructed later.
 
 ## Settled
@@ -538,6 +538,11 @@ routing may need more passes, and run 1's first round already used all 64.
 `DRT_OPT_ITERS` is raised to 100 for this run: it is only a ceiling, since
 routing stops at the first pass with no violations, and a run that hits
 the ceiling unconverged costs a full rerun.
+
+Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
+run 1), since faster edges shorten some short paths and no hold repair runs
+after this step; and the step's own log, as LibreLane marks it experimental
+and warns of long run times.
 
 #### Run 2a, result (AWS, 7 Dec 2026): stopped at detailed routing
 
@@ -1083,10 +1088,86 @@ recipes are separate ABC command sequences, not levels of one setting
 A recipe replaces `AREA 0` only if it times better in stage 1 and its
 overflow in stage 2 is close to `AREA 0`'s.
 
-Checks for this run beyond the usual list: fast-corner hold (0.055 ns in
-run 1), since faster edges shorten some short paths and no hold repair runs
-after this step; and the step's own log, as LibreLane marks it experimental
-and warns of long run times.
+#### Run 5, result (26 Dec 2026, hardened locally)
+
+The flow completed. The only setting that differs from run 2c is
+`RUN_POST_GRT_DESIGN_REPAIR`.
+
+| Measure | Run 2c | Run 5 |
+|---|---|---|
+| Setup, slow corner: WNS / TNS / failing | -1.63 ns / -23.1 ns / 68 | -0.50 ns / -18.3 ns / 104 |
+| Setup, typical and fast corners | met | met |
+| Hold WNS, fast / typical / slow | 0.013 / 0.220 / 0.577 ns | 0.027 / 0.213 / 0.477 ns |
+| Max slew, slow / typical / fast | 366 / 104 / 75 | 115 / 22 / 13 |
+| Max capacitance, slow / typical / fast | 80 / 81 / 83 | 23 / 24 / 24 |
+| Max fanout | 158 | 150 |
+| Delay cells in netlist / on failing paths | 2,030 / 12 | 2,003 / 10 |
+| Standard-cell area | 371,968 um2 | 373,788 um2 (+0.5%) |
+| Routed wire length | 1,900,131 um | 1,900,622 um |
+| Detailed routing, passes per round | about 17, 8 | 49, 8, 4 |
+| DRC (KLayout), LVS, antenna, power grid | clean | clean |
+| Static IR drop, worst | 1.27 mV | 1.33 mV |
+| Runtime | 1.1 h (AWS) | 3.3 h (local PC, routing 2.4 h) |
+
+The slow-corner maximum frequency goes from about 55 MHz to about 58 MHz.
+The repair found 150 slew and 88 capacitance violations from the global
+routes and inserted 165 buffers in 220 nets. In run 2a, before the wire
+capacitance was calibrated, the same step changed nothing. The hold failure
+expected from run 3 did not happen.
+
+Remaining slew violations at the typical corner are 22 pins, 20 of them
+memory inputs, and the worst is 1.5 times its limit (3.3 times in run 2c).
+`u_mem2/A_ADDR[4]`, the worst pin in run 2c, is within its limit. The 104
+failing setup paths start at `u_mem3` (58), `u_mem2` (45) and `u_mem0` (1).
+
+Decision: run 5 replaces run 2c in `local_build/`. The number of failing
+endpoints is higher, but the worst and total shortfall are both lower and
+every other count is better or about equal.
+
+#### Synthesis recipes compared after placement (26 Dec 2026)
+
+`tools/synth_explore.sh` did nothing in the overnight run: LibreLane
+requires the folder given to `--force-run-dir` to exist, and the script
+deleted it without recreating it. This is fixed. The comparison was then
+run separately, with the same OpenROAD and Yosys builds as the 3.1.0.dev4
+container. `AREA 4` is not a valid recipe in this version.
+
+The timing column of the `SynthesisExploration` flow does not help here: it
+reports -49.12 ns for every recipe, because nothing is buffered at that
+point. Each recipe was instead placed on the real floorplan with the run's
+settings, including the buffering after placement, and timed at the slow
+corner with the calibrated wire capacitance and an ideal clock:
+
+| Recipe | Cell area | Cells | Estimated wire | Slow-corner WNS / TNS |
+|---|---|---|---|---|
+| `AREA 0` | 311,333 um2 | 24,789 | 1.38 m | -9.18 / -4,546 ns |
+| `AREA 1` | 311,072 um2 | 24,642 | 1.39 m | -9.47 / -4,739 ns |
+| `AREA 2` | 307,945 um2 | 24,080 | 1.38 m | -8.76 / -4,116 ns |
+| `AREA 3` | 335,486 um2 | 29,439 | 1.74 m | -6.03 / -2,160 ns |
+| `DELAY 0` | 340,158 um2 | 25,444 | 1.77 m | -11.73 / -5,818 ns |
+| `DELAY 1` | 334,183 um2 | 24,959 | 1.63 m | -10.77 / -4,739 ns |
+| `DELAY 2` | 334,670 um2 | 24,928 | 1.63 m | -10.73 / -4,954 ns |
+| `DELAY 3` | 338,315 um2 | 25,277 | 1.82 m | -10.89 / -5,548 ns |
+| `DELAY 4` | 336,782 um2 | 24,965 | 1.77 m | -4.83 / -1,542 ns |
+
+The slacks are before any timing repair, so only the differences mean
+anything. The areas and wire lengths of `AREA 0` and `DELAY 4` match runs
+2c and 4. `DELAY 0` to `3` are worse on both timing and wire. `AREA 3` is
+faster but needs as much wire as `DELAY 4`, which did not route; its global
+routing was not run to the end. `AREA 2` is slightly faster than `AREA 0`
+with no extra wire, and its global routing gives an overflow of 37 (40 for
+`AREA 0`), 2.51 m of wire (2.50 m) and 26 hold buffers after clock-tree
+synthesis (33).
+
+#### Run 6: `SYNTH_STRATEGY` `AREA 2` (set 26 Dec 2026)
+
+On top of run 5's settings; the only difference from run 5.
+
+Expected movement: a small slow-corner gain. The estimate is 0.42 ns better
+before repair, against a remaining shortfall of 0.50 ns, but a difference
+that small can be lost or exceeded in placement and routing. Area and
+routing should be about the same. Hold at the fast corner (0.027 ns in run
+5) is the check that could fail. If run 6 is not better, run 5 stays.
 
 ### Power-grid check
 
