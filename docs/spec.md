@@ -348,7 +348,7 @@ a transfer that ends part-way through a byte loses nothing.
 | 0x0000..0x003F | Global registers (2.4) |
 | 0x0100 + 0x40 x e | Registers of engine e (2.5) |
 | 0x0200 + 0x10 x e | Data memory of engine e, write only (reads return 0). A 4-byte memory repeats four times in the 16 addresses |
-| 0x4000 + 0x800 x e | Program memory of engine e: up to 512 words, 4 bytes each, lowest byte first (a 256-word memory repeats in the upper half). A word is stored when its fourth byte arrives, so writes start at a multiple of 4. Accessible only while the engine's `ENABLE` bit is 0; otherwise writes are ignored and reads return 0 |
+| 0x4000 + 0x800 x e | Program memory of engine e: up to 512 words, 4 bytes each, lowest byte first (a 256-word memory repeats in the upper half). Each byte is stored as it arrives; the other bytes of its word keep their values. Accessible only while the engine's `ENABLE` bit is 0; otherwise writes are ignored and reads return 0 |
 
 Any other address reads as 0 and ignores writes.
 

@@ -14,7 +14,8 @@ exchanges with the host.
 | `i2c_controller.s` | I2C controller | any | Commands come from the host |
 | `i2c_target.s` | I2C target | any | 16-byte register map; tested at 400 kHz |
 | `usb_ls_device.s` | Low-speed USB device | 3 | Needs the CRC unit and the larger FIFOs |
-| `eth_tx.s` | 10BASE-T transmit | 2 | Needs the CRC unit and the 2 KB memory block |
+| `eth_tx.s` | 10BASE-T transmit | 2 or 3 | Needs the CRC unit; frames up to 1,514 bytes on engine 2, 492 on engine 3 |
+| `eth_rx.s` | 10BASE-T receive | 3 or 2 | Needs the CRC unit; frames up to 636 bytes on engine 3, full size on engine 2 |
 
 The programs range from 5 to 232 instructions. Each starts by setting the
 pin directions and idle levels it needs, since pins come out of reset as
@@ -55,6 +56,18 @@ sends link pulses. `Ethernet` in `firmware/pe_host.py` is the host side.
 At 60 MHz each 10 Mbit/s bit is six clocks, so the bit loop is unrolled to
 put every half-bit edge on its exact clock. 10BASE-T requires the clock to
 be within 0.01% of 60 MHz, and the line needs a resistor network and an
-isolating transformer outside the chip. Reception has not been written; on
-paper a receive loop fits with about one clock of timing margin
-(`docs/decisions.md`).
+isolating transformer outside the chip.
+
+`eth_rx.s` is the receiver, on `in6`. It finds the preamble, takes each bit
+just after the change in its middle, checks the frame check sequence as the
+bits arrive and leaves the frame in the engine's memory block. It then
+reports the length and a status byte and halts, so the host can read the
+frame; frames that arrive before the host restarts it are missed. Fragments
+under 64 bytes are dropped. `EthernetReceiver` in `firmware/pe_host.py` is
+the host side. The transmitter and receiver run at the same time on engines
+2 and 3, whichever way round suits the frame sizes.
+
+In simulation it accepts jitter of up to 8 ns on every edge, less than the
+13.5 ns the standard asks of a receiver, and clock errors far beyond the
+0.01% allowed. The pin needs a logic level from a comparator behind a
+transformer. It has not been tried on a real line.

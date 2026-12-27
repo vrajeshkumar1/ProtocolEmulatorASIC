@@ -398,14 +398,17 @@ class USBDevice:
 
 
 class Ethernet:
-    """Host side of programs/eth_tx.s on engine 2, TD+ on out6 and TD- on
-    out7 (programs/README.md)."""
+    """Host side of programs/eth_tx.s, TD+ on out6 and TD- on out7
+    (programs/README.md). On engine 2 it sends full-size frames; on engine 3,
+    which leaves engine 2 free to receive them, up to 492 bytes."""
 
     E = 2
     FRAME = 528          # .define FRAME in eth_tx.s
 
-    def __init__(self, chip, programs):
+    def __init__(self, chip, programs, engine=2):
         self.chip = c = chip
+        self.E = engine
+        self.room = 1514 if engine == 2 else 1024 - self.FRAME - 4
         c.stop(self.E)
         c.restart(1 << self.E)
         c.load(self.E, programs["eth_tx"])
@@ -429,6 +432,8 @@ class Ethernet:
         memory block, then has it sent with preamble and FCS."""
         c = self.chip
         frame = list(frame) + [0] * max(0, 60 - len(frame))
+        if len(frame) > self.room:
+            raise ValueError("frame longer than %d bytes" % self.room)
         for _ in range(tries):
             if not self.busy():
                 break
@@ -439,3 +444,54 @@ class Ethernet:
         c.start(self.E)
         c.push(self.E, [len(frame) & 0xFF, len(frame) >> 8])
         c.set_flags(1 << 5)
+
+
+def crc32(data):
+    """The CRC32 of Ethernet, bit by bit (not every MicroPython build has a
+    built-in one)."""
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xEDB88320 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
+
+
+class EthernetReceiver:
+    """Host side of programs/eth_rx.s, RXD on in6 (programs/README.md). On
+    engine 3 it receives frames of up to 636 bytes without the FCS; on engine
+    2, full-size frames. Use the other engine for Ethernet above to send at
+    the same time."""
+
+    FRAME = 384          # .define FRAME in eth_rx.s
+
+    def __init__(self, chip, programs, engine=3):
+        self.chip = c = chip
+        self.E = engine
+        c.stop(self.E)
+        c.restart(1 << self.E)
+        c.load(self.E, programs["eth_rx"])
+        c.configure(self.E)
+        c.set_crc(self.E, 0xEDB88320, 32)
+        c.set_reg(self.E, 6, (2048 if engine == 2 else 1024) - self.FRAME)
+        c.clear_flags(1 << 6)
+        c.start(self.E)
+
+    def receive(self):
+        """The last frame as (bytes without the FCS, good), or None if none
+        has arrived. Reading it out starts the engine on the next one; frames
+        that arrive in between are missed."""
+        c = self.chip
+        if not c.flags() & (1 << 6):
+            return None
+        low, high, status = c.pop(self.E, 3)
+        c.stop(self.E)
+        data = c.read(prog(self.E) + self.FRAME, low | (high << 8))
+        good = bool(status & 1)
+        if status & 0x70:                # extra bits after the last byte: the
+            good = (crc32(data[:-4]) ==  # engine's check covered them as well
+                    data[-4] | (data[-3] << 8) | (data[-2] << 16) | (data[-1] << 24))
+        c.clear_flags(1 << 6)
+        c.restart(1 << self.E)
+        c.start(self.E)
+        return data[:-4], good

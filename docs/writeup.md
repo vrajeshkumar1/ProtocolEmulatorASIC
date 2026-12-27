@@ -22,7 +22,7 @@ protocol-specific hardware (but some of the cores are strictly better for certai
 Supporting a new protocol only requires a new program (great communication on my part to describe what a "Protocol Emulator" is so early in; you only had to check the repository titled that, go through the readme, have it point you to docs, and read some stuff here).
 
 Programs have been written for UART, SPI, I2C (controller and target), a
-low-speed USB device and a 10BASE-T Ethernet transmitter, and four protocols
+low-speed USB device and 10BASE-T Ethernet (transmit and receive), and four protocols
 can run at once, one per engine. A host, likely the RP2350 on the Tiny Tapeout demo
 board, loads programs and exchanges data with the engines over SPI.
 
@@ -130,7 +130,7 @@ idle levels.
 | `spi_controller.s` | SPI controller, mode 0 | |
 | `i2c_controller.s`, `i2c_target.s` | I2C controller and target | The target runs at 400 kHz with a 16-byte register map |
 | `usb_ls_device.s` | Low-speed USB device | Engine 3; described below |
-| `eth_tx.s` | 10BASE-T transmitter | Engine 2; described below |
+| `eth_tx.s`, `eth_rx.s` | 10BASE-T transmitter and receiver | Engines 2 and 3, either way round; described below |
 
 The USB device shows how much of a protocol an engine can do on its own. It
 recovers the bit clock from the data transitions, undoes NRZI coding and bit
@@ -146,8 +146,23 @@ memory block, computes the frame check sequence in the CRC unit, and sends
 preamble, frame and FCS in Manchester code, followed by the end-of-frame
 pulse and periodic link pulses while idle [6], [7]. At 60 MHz a 10 Mbit/s
 bit is six clocks, so the bit loop is unrolled and every half-bit edge lands
-on its exact clock. Ethernet receive has not been written; working through
-the timing on paper, it fits with about one clock of margin.
+on its exact clock.
+
+The Ethernet receiver runs on another engine at the same time. Manchester
+code changes level in the middle of every bit, and sometimes between bits
+too. The receiver waits for each mid-bit change, takes the bit, and has
+exactly three ticks of work before it must watch the line again, just after
+the point where a change between bits could fall. In those ticks it feeds
+the CRC unit, stores each byte in its memory block and looks for the end of
+the frame. Timing every bit from the one before means the sender's clock
+does not have to match. The host reads the frame out before the next one can
+be received. Engine 2 has room for a full-size frame, engine 3 for 636 bytes.
+
+Jitter is the receiver's limit. At six clocks per bit it accepts changes up
+to 8 ns from their ideal place; the standard asks for 13.5 ns [13]. At that
+extreme the short and long gaps between changes overlap, so telling them
+apart takes a clock averaged over many bits, which this program does not
+have.
 
 ### 4.1 Other protocols
 
@@ -179,17 +194,18 @@ Verification uses cocotb [8] and Icarus Verilog at four levels:
 | Gate level | The whole-chip tests on the netlist from the final layout |
 | FPGA sources | The whole-chip tests on the source set the FPGA build uses |
 
-All 19 single-engine and 21 whole-chip tests pass at every level that
+All 19 single-engine and 23 whole-chip tests pass at every level that
 applies.
 
 Protocols are checked against models of the device at the other end of the
 wire rather than against the engine's own expectations: UART, an SPI target,
 an I2C controller and target with clock stretching, a low-speed USB host,
-and a 10BASE-T receiver that decodes frames and checks the FCS
-independently. Timing is checked as well as data. The UART, USB and
-Ethernet tests require every transmitted edge on its exact tick, and the
+a 10BASE-T receiver that decodes frames and checks the FCS independently,
+and a 10BASE-T sender with adjustable rate and jitter. Timing is checked as
+well as data. The UART, USB and Ethernet tests require every transmitted edge on its exact tick, and the
 receivers are run against senders with deliberate clock errors: 2% for
-UART, and the 1.5% the USB specification allows for low speed [5].
+UART, the 1.5% the USB specification allows for low speed [5], and 1% for
+Ethernet.
 
 The whole-chip tests talk to the design only through its pins, with an SPI
 host model timed in nanoseconds as on the real board. That is what lets the
@@ -347,3 +363,8 @@ knowledge base.
 
 [12] Tiny Tapeout, "Local hardening."
 <https://tinytapeout.com/guides/local-hardening/>
+
+[13] University of New Hampshire InterOperability Laboratory, "Embedded MAU
+Test Suite," v5.2, test 14.2.2, citing IEEE Std 802.3-2008, sec.
+14.3.1.3.1.
+<https://www.iol.unh.edu/sites/default/files/testsuites/ethernet/CL14_MAU/MAU_Test_Suite_v5.2.pdf>

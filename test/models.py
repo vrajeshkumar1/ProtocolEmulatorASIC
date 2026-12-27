@@ -485,3 +485,37 @@ async def link_pulses(w, count, plus=6, minus=7, timeout=400000):
                 width += 1
             widths.append(width)
     return starts, widths
+
+
+def manchester_edges(data, preamble=7, extra_bits=(), delimiter=True):
+    """The changes of a 10BASE-T line for one frame, as (time in half bits,
+    level). data: the bytes after the start-of-frame delimiter, FCS included.
+    The line starts low and ends with TP_IDL: high for 300 ns, then low."""
+    sent = [0x55] * preamble + ([0xD5] if delimiter else []) + list(data)
+    bits = [(b >> k) & 1 for b in sent for k in range(8)] + list(extra_bits)
+    halves = [h for b in bits for h in (1 - b, b)] + [1] * 6 + [0]
+    level, edges = 0, []
+    for i, h in enumerate(halves):
+        if h != level:
+            edges.append((i, h))
+            level = h
+    return edges
+
+
+async def send_10base_t(w, edges, pin=6, half_ns=50.0, jitter_ns=0.0, rng=None):
+    """Drive input pin `pin` with the changes of manchester_edges(). half_ns
+    sets the sender's bit rate (50 ns is 10 Mbit/s). Each change is moved from
+    its place on the grid by up to jitter_ns either way, so two neighbouring
+    changes can be up to twice that nearer or further apart. The times are
+    not lined up with the chip clock."""
+    from cocotb.triggers import Timer
+    from cocotb.utils import get_sim_time
+    t0 = get_sim_time("ps") + 100_000
+    for i, level in edges:
+        at = t0 + i * half_ns * 1000
+        if jitter_ns:
+            at += rng.uniform(-jitter_ns, jitter_ns) * 1000
+        wait = int(at - get_sim_time("ps"))
+        if wait > 0:
+            await Timer(wait, "ps")
+        w.set_in(pin, level)

@@ -55,8 +55,8 @@ module pe_engine #(
     output wire          mem_ren_o,
     output wire [AW-1:0] mem_addr_o,
     output wire          mem_wen_o,          // "stm": store one byte
-    output wire [31:0]   mem_din_o,
-    output wire [31:0]   mem_bm_o,           // which bits of the word to store
+    output wire [7:0]    mem_din_o,
+    output wire [1:0]    mem_byte_o,         // which byte of the word to store
     input  wire [31:0]   mem_dout_i,
 
     // ---- host side of the FIFOs
@@ -673,20 +673,11 @@ module pe_engine #(
   // instruction after.
   wire          m_store = mstart & (op == OP_ST);
   wire [AW-1:0] m_addr  = ra_val[AW+1:2];
-  logic [31:0]  m_bm;
-  always_comb begin
-    case (ra_val[1:0])
-      2'd0:    m_bm = 32'h0000_00FF;
-      2'd1:    m_bm = 32'h0000_FF00;
-      2'd2:    m_bm = 32'h00FF_0000;
-      default: m_bm = 32'hFF00_0000;
-    endcase
-  end
 
   assign mem_ren_o  = fetch_first | advance | mfin | (mstart & ~m_store);
   assign mem_wen_o  = m_store;
-  assign mem_din_o  = {4{rb_val[7:0]}};
-  assign mem_bm_o   = m_bm;
+  assign mem_din_o  = rb_val[7:0];
+  assign mem_byte_o = ra_val[1:0];
   assign mem_addr_o = fetch_first ? pc_q :
                       mfin        ? pc_inc :
                       mstart      ? m_addr : next_pc;

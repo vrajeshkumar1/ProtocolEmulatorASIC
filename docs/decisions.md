@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated 26 December 2026. Each entry says what was decided and why, so the
+Last updated 27 December 2026. Each entry says what was decided and why, so the
 reasoning does not have to be reconstructed later.
 
 ## Settled
@@ -362,7 +362,7 @@ FPGA build.
 | Host software in MicroPython (`firmware/pe_host.py`) with programs assembled on a PC into a module | The assembler is CPython; the board only needs words and label addresses |
 | The FPGA build replaces the latch storage with flip-flops and the IHP blocks with block RAM, and reads every other source file unchanged | Latches behind clock gates do not map well onto an FPGA. `fpga/sim_fpga_sources.py` runs the whole-chip tests on exactly that source set |
 
-Ethernet receive was not written. Earlier notes called it impossible at
+Ethernet receive was not written at this point (it was on 26 Dec, below). Earlier notes called it impossible at
 60 MHz; working through the timing for this write-up gives a narrower
 answer. A Manchester receiver must, after each mid-bit transition, ignore the
 possible transition at the bit boundary 3 clocks later and catch the next
@@ -380,6 +380,24 @@ end-of-frame check. On paper this fits; it has not been written or
 simulated, and how much of the margin the jitter of a real cable uses has not
 been checked against the standard. The line also needs a receiver outside the
 chip (transformer and comparator).
+
+### Ethernet receive written (26 Dec 2026)
+
+`programs/eth_rx.s` implements the loop worked out above; no hardware changed.
+
+| Finding or decision | Reason or evidence |
+|---|---|
+| Each bit is one `wait change` and three ticks, unrolled over the eight bits of a byte | The spare 16 ticks per byte hold the store (`stm`, 2), the address step, the copy of the byte, seven checks for the end of the frame and the loop with its room count |
+| The end of a frame is a `wait` that times out after 6 ticks, and `in` runs only if it did not | The CRC unit then covers exactly the bits received, so a good frame leaves the fixed value 0xDEBB20E3 |
+| Jitter: no errors up to 8 ns on every edge, one frame in twelve lost at 9 ns, all at 13.5 ns | Simulation, 12 random 204-byte frames at each value, each edge moved independently and evenly over the range. The loop has one clock of margin between two edges, 16.7 ns, or 8.3 ns on each |
+| The standard's 13.5 ns is not met | It allows gaps of 23 to 77 ns and 73 to 127 ns between changes (UNH-IOL MAU Test Suite v5.2, test 14.2.2). The ranges overlap, so no receiver that times each bit only from the last change can cover it |
+| Sender clock errors up to 8% either way were accepted | Every bit is timed from the one before. The standard allows 0.01% |
+| The engine halts after each frame until the host has read it | The host can read a memory block only while its engine is stopped. Frames arriving in between are missed |
+| Engine 3 receives and engine 2 sends by default; `pe_host.py` allows the reverse | Only engine 2 holds a full-size frame, and only one direction can have it |
+| Extra bits after the last byte are reported, and the driver then checks the FCS itself | The engine's check has covered the extra bits as well |
+
+All 23 whole-chip tests pass in RTL simulation, on the FPGA source set and on
+the run 5 netlist. Not tested: a real line, or any receiver circuit in front of `in6`.
 
 ## Slow-corner and electrical-violation work (from 6 Dec 2026)
 
@@ -417,7 +435,7 @@ against `local_build/metrics.json` and the netlist on 6 Dec 2026:
 | 2b | `RUN_POST_GRT_RESIZER_TIMING` on | 786 failing slow-corner paths | Setup and hold repair again with global-routing parasitics | Some slow-corner WNS and TNS; more cells |
 | 3 | Buffer each memory data output next to the block; find why the instruction-register fanout tree uses only `buf_1` | A_DOUT load 0.086 pF against 0.064 pF; four `buf_1` in series on the worst path | To be worked out from OpenROAD's buffer selection before anything is changed | Removes the 40 data-output capacitance violations; less delay after the memory read |
 | 4 | Delay cells on setup-critical paths | 135 delay cells on failing slow-corner paths, 0.59-1.12 ns each | Remove, move to the short path's own branch, or use a smaller delay cell, each re-checked for fast-corner hold | Recovers up to about 1 ns on the paths concerned |
-| 5 | Write one byte per program-memory write using the memory's bit mask (`A_BM`), and remove the 24-bit `wbuf_q` assembly buffer | `prog_wdata` and `bus_wdata` dominate the slew and capacitance violations | The 32-bit broadcast becomes 8 bits; engine-side fetch, `ldm` and `stm` are untouched | Fewer long nets and their violations; fewer cells. RTL change: all 21 whole-chip tests and the gate-level run must pass unchanged |
+| 5 | Write one byte per program-memory write using the memory's bit mask (`A_BM`), and remove the 24-bit `wbuf_q` assembly buffer | `prog_wdata` and `bus_wdata` dominate the slew and capacitance violations | The 32-bit broadcast becomes 8 bits; engine-side fetch, `ldm` and `stm` are untouched | Fewer long nets and their violations; fewer cells. RTL change: all whole-chip tests and the gate-level run must pass unchanged |
 
 Run 1 also carries a measurement-only change, which does not alter the
 layout: the power-grid check repeated after the stripes are extended (below).
@@ -1168,6 +1186,119 @@ before repair, against a remaining shortfall of 0.50 ns, but a difference
 that small can be lost or exceeded in placement and routing. Area and
 routing should be about the same. Hold at the fast corner (0.027 ns in run
 5) is the check that could fail. If run 6 is not better, run 5 stays.
+
+Result (27 Dec 2026): failed, with 4 routing violations and 2 LVS errors.
+Run 5 stays in `local_build/`.
+
+| Metric | Run 5 | Run 6 |
+|---|---|---|
+| Routing violations / LVS errors | 0 / 0 | 4 / 2 |
+| Slow-corner setup, worst path | -0.50 ns | -1.13 ns |
+| Slow-corner setup, total / failing paths | -18.3 ns / 104 | -11.1 ns / 41 |
+| Fast-corner hold, worst path | +0.027 ns | +0.048 ns |
+| Slew violations, slow / typical / fast | 115 / 22 / 13 | 91 / 25 / 19 |
+| Capacitance violations, slow / typical / fast | 23 / 24 / 24 | 25 / 27 / 31 |
+| Standard-cell area | 373,788 um2 | 372,427 um2 |
+| Routed wire | 1.901 m | 1.913 m |
+
+- All four violations are one short on Metal2 at x 442, y 259 um: the clock
+  input wire, which crosses the chip to the first clock buffer, against the
+  input pin of one gate (`_19149_`).
+- Detailed routing took 14.3 hours, against 3.3 for the whole of run 5. The
+  passes after 53 took 7.9 of those hours and removed no violation in either
+  round that reached them.
+- Fewer paths fail than in run 5, but the worst are further off. The three
+  worst each end in a delay cell of about 0.63 ns.
+
+The estimate that favoured `AREA 2` was made after placement; its 0.42 ns
+did not survive to the finished layout.
+
+#### Run 7: one-byte program writes and repair margin 0.6 (set 27 Dec 2026)
+
+Two changes from run 5, made together at the owner's request. If the result
+is worse, a second run is needed to tell which of them caused it.
+
+1. Planned item 5, in `src/pe_regs.sv`, `src/project.sv` and
+   `src/pe_engine.sv`. The host's program bytes are stored one at a time as
+   they arrive, instead of four at once after a 24-bit buffer (`wbuf_q`,
+   removed). Host and engines now both send each memory block 8 data bits and
+   a 2-bit byte number; one switch per block picks between them, and a
+   decoder after it drives the block's bit mask (`A_BM`).
+2. `GRT_RESIZER_SETUP_SLACK_MARGIN` 0.6 instead of 0.025 (next section).
+
+`SYNTH_STRATEGY` is back at `AREA 0`. `DRT_OPT_ITERS` stays at 64: a lower
+limit would save hours on a run that is stuck, but could also stop one that
+would still have finished.
+
+Why a 2-bit byte number: the first version sent four select lines, already
+decoded. Two bits need two switches per block instead of four, and one
+decoder replaces the one in the engine.
+
+| Local trial, `AREA 0` | Before | Four select lines | Two-bit number (used) |
+|---|---|---|---|
+| Cells after synthesis | 21,302 | 20,963 | 20,894 |
+| Flip-flops | 1,681 | 1,657 | 1,657 |
+| Standard cells after placement | 24,789 | - | 24,298 |
+| Global-route overflow | 40 | - | 0 |
+| Global-route wire | 2.500 m | - | 2.336 m |
+
+Checks in RTL simulation:
+
+- Old and new designs side by side on the same inputs, comparing every output
+  pin and the memory signals of every running engine on every clock: no
+  difference in 2.71 million clocks. This covers the 23 whole-chip tests and
+  one that rewrites each engine's whole memory while the other three load,
+  store and send bits without a pause (5,344 memory writes made while others
+  ran). A fault planted in an earlier trial of this comparison was caught.
+- All 23 whole-chip tests on the FPGA source set, and all 19 engine tests.
+- Bytes written one at a time are stored alone, and are ignored while the
+  engine runs. This test joins `test/test.py` together with run 7's netlist:
+  the netlist now in `local_build/` (run 5) has the old behaviour and would
+  fail it.
+
+One behaviour changes: part of a word can now be written, where before
+nothing was stored until its fourth byte. Instruction timing is unchanged.
+
+Expected movement: slow-corner setup from -0.50 ns to around zero; fewer slew
+violations on the memory blocks' data and mask inputs, which were 20 of run
+5's 22 at the typical corner. Checks that could fail: hold at the fast corner
+and routing. The placement is new, so run 5's clean routing does not carry
+over. Until run 7 is in, `local_build/` is run 5, built from the source
+before this change (`8785d7c`). If run 7 fails, either the source goes back
+to that or another run is needed.
+
+#### Next steps checked on run 5's data (27 Dec 2026)
+
+Planned item 4 (delay cells on setup-critical paths) is not worth a run any
+more. In run 5 only 9 of the 104 failing slow-corner paths contain a delay
+cell, and the worst of them is 0.21 ns short, against 0.50 ns for the worst
+path. Six of the nine end at `u_mem3`. (Run 6, above, does have delay cells on
+its three worst paths. The larger repair margin covers those as well.)
+
+What holds the worst paths back is the repair after global routing. It aims
+for 0.025 ns of spare time on its own estimate and stopped there, and the
+finished layout then came out 0.50 ns short. The worst path still has three
+of the smallest buffers in a row (0.88, 0.68 and 0.57 ns) and one small gate
+driving a long wire (1.66 ns).
+
+Tried locally on run 5's database, repeating only that step with
+`GRT_RESIZER_SETUP_SLACK_MARGIN` at 0.6 instead of 0.025. Both results timed
+the same way, on wire estimated from the global routes:
+
+| Measure, slow corner | 0.025 (run 5) | 0.6 |
+|---|---|---|
+| Worst path starting at a memory block | 0.25 ns short | 0.47 ns spare |
+| Failing paths | 6 | 0 |
+| Cells made larger / buffers added | 249 / 180 | 566 / 240 |
+| Total cells | 27,948 | 28,028 |
+| Global-route wire length | 2,497,701 um | 2,508,271 um |
+| Global-route overflow | 34 | 36 |
+
+This setting is part of run 7. The result after detailed routing and
+extraction is not known yet; hold at the fast corner is again the check to
+watch.
+
+Planned item 5 (one-byte program-memory writes) is described under run 7.
 
 ### Power-grid check
 

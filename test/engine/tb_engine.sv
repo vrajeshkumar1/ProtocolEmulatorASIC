@@ -121,7 +121,8 @@ module tb_engine ();
   wire [7:0]  mem_addr;
   wire [31:0] mem_dout;
   wire        mem_wen;
-  wire [31:0] mem_din, mem_bm;
+  wire [7:0]  mem_din;
+  wire [1:0]  mem_byte;
 
   RM_IHPSG13_1P_256x32_c2_bm_bist u_mem (
       .A_CLK      (clk),
@@ -129,10 +130,10 @@ module tb_engine ();
       .A_WEN      (h_prog_we | mem_wen),
       .A_REN      (mem_ren & ~h_prog_we),
       .A_ADDR     (h_prog_we ? h_prog_addr : mem_addr),
-      .A_DIN      (h_prog_we ? h_prog_wdata : mem_din),
+      .A_DIN      (h_prog_we ? h_prog_wdata : {4{mem_din}}),
       .A_DLY      (1'b1),
       .A_DOUT     (mem_dout),
-      .A_BM       (h_prog_we ? 32'hFFFF_FFFF : mem_bm),
+      .A_BM       (h_prog_we ? 32'hFFFF_FFFF : 32'h0000_00FF << {mem_byte, 3'b000}),
       .A_BIST_CLK (1'b0),
       .A_BIST_EN  (1'b0),
       .A_BIST_MEN (1'b0),
@@ -170,7 +171,7 @@ module tb_engine ();
       .mem_addr_o       (mem_addr),
       .mem_wen_o        (mem_wen),
       .mem_din_o        (mem_din),
-      .mem_bm_o         (mem_bm),
+      .mem_byte_o       (mem_byte),
       .mem_dout_i       (mem_dout),
       .tx_push_i        (h_tx_push),
       .tx_data_i        (h_tx_data),

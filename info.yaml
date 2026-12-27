@@ -3,7 +3,7 @@ project:
   title:        "JaneStreetASIC protocol emulator"      # Project title
   author:       "Vrajesh Kumar"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Programmable protocol engines (UART, SPI, I2C, low-speed USB in firmware) for the Jane Street protocol emulator ASIC competition"      # One line description of what your project does
+  description:  "Programmable protocol engines (UART, SPI, I2C, low-speed USB and 10BASE-T Ethernet in firmware) for the Jane Street protocol emulator ASIC competition"      # One line description of what your project does
   language:     "SystemVerilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     60000000       # Clock frequency in Hz (or 0 if not applicable)
 

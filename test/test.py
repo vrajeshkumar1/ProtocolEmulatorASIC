@@ -18,7 +18,8 @@ from host import (ATTN_MASK, CTRL, DRIVE_OUT, E_CFG, E_CRC_POLY, E_CRC_WIDTH, E_
                   ST_RX_FULL, ST_STALLED, ST_TX_EMPTY, ST_TX_FULL, STATUS, Host, Wires,
                   dmem, ereg, prog, report)
 from models import (I2CControllerModel, I2CTargetModel, USBLowSpeedHostModel, capture_10base_t,
-                    decode_10base_t, link_pulses, spi_target, usb_data, usb_token)
+                    decode_10base_t, link_pulses, manchester_edges, send_10base_t, spi_target,
+                    usb_data, usb_token)
 
 CLOCK_NS = 16.666  # 60 MHz
 
@@ -666,6 +667,165 @@ async def test_ethernet_transmit(dut):
     starts, widths = await link_pulses(w, 2)
     assert widths == [6, 6]
     assert not await h.status(2) & (ST_HALTED | ST_ILLEGAL)
+
+
+@cocotb.test()
+async def test_ethernet_receive(dut):
+    """eth_rx.s with a 10BASE-T sender whose edges are not lined up with the
+    chip clock: the shortest and the longest frame, jitter on every edge, a
+    sender 1% fast and slow, a wrong FCS, extra bits after the last byte, a
+    fragment, a link pulse, a frame already under way when the engine starts,
+    and a frame longer than the room for it."""
+    import os
+    import zlib
+    import host as host_module
+    w, h = await start(dut)
+    src = open(os.path.join(host_module.ROOT, "programs", "eth_rx.s")).read()
+    rng = random.Random(11)
+
+    def make(length):
+        frame = [0xFF] * 6 + [rng.getrandbits(8) for _ in range(length - 6)]
+        return frame + list(zlib.crc32(bytes(frame)).to_bytes(4, "little"))
+
+    async def setup(e, room):
+        await h.load(e, src)
+        await h.configure(e)
+        await h.write(ereg(e, E_CRC_POLY), [0x20, 0x83, 0xB8, 0xED, 32])
+        await h.set_reg(e, 6, room)
+
+    async def result(e):
+        """(bytes, status) of the frame the engine has reported, then start it
+        again; None if it reports nothing."""
+        await ClockCycles(dut.clk, 100)
+        if not (await h.read1(FLAGS)) & (1 << 6):
+            assert await h.rx_level(e) == 0
+            return None
+        low, high, status = await h.pop(e, 3)
+        assert (await h.status(e)) & (ST_HALTED | ST_ILLEGAL) == ST_HALTED
+        await h.enable(0)
+        data = await h.read(prog(e, 96), low | (high << 8))   # byte 384, .define FRAME
+        await h.write(FLAGS_CLR, 1 << 6)
+        await h.restart(1 << e)
+        await h.enable(1 << e)
+        return data, status
+
+    await setup(2, 1664)
+    frame = make(60)
+    late = cocotb.start_soon(send_10base_t(w, manchester_edges(make(300))))
+    await ClockCycles(dut.clk, 700)
+    await h.enable(0b0100)                           # in the middle of a frame
+    await late
+    assert await result(2) is None
+
+    await send_10base_t(w, manchester_edges(frame))
+    assert await result(2) == (frame, 1)
+    await send_10base_t(w, [(0, 1), (2, 0)])         # link pulse, 100 ns
+    await send_10base_t(w, manchester_edges(make(30)))
+    assert await result(2) is None                   # and nothing left over from either
+
+    for kind in ({"jitter_ns": 8.0, "rng": rng}, {"half_ns": 49.5}, {"half_ns": 50.5}):
+        data = make(200)
+        await send_10base_t(w, manchester_edges(data), **kind)
+        assert await result(2) == (data, 1), kind
+
+    bad = make(100)
+    bad[50] ^= 0x04
+    await send_10base_t(w, manchester_edges(bad))
+    assert await result(2) == (bad, 0)
+    await send_10base_t(w, manchester_edges(frame, extra_bits=(1, 0, 1)))
+    assert await result(2) == (frame, 0x30)          # three extra bits, whole bytes intact
+
+    longest = make(1514)
+    await send_10base_t(w, manchester_edges(longest), half_ns=50.005)   # 0.01%
+    assert await result(2) == (longest, 1)
+
+    # Engine 3, 640 bytes of room: a frame that just fits, then one byte more.
+    await h.enable(0)
+    await setup(3, 640)
+    await h.enable(0b1000)
+    for length in (636, 637, 800):
+        data = make(length)
+        await send_10base_t(w, manchester_edges(data))
+        got, status = await result(3)
+        assert got == data[:640]
+        assert status == (0x01 if length == 636 else 0x80)
+    await send_10base_t(w, manchester_edges(frame))  # the program is intact
+    assert await result(3) == (frame, 1)
+
+
+@cocotb.test()
+async def test_ethernet_both_ways(dut):
+    """The driver's Ethernet and EthernetReceiver helpers at the same time:
+    one engine sends a frame while the other receives a different one, with
+    the two engines both ways round, and then the chip hears its own
+    transmitter (out6 wired to in6)."""
+    import os
+    import sys
+    import zlib
+    import host as host_module
+    from cocotb._bridge import bridge, resume
+    sys.path.insert(0, os.path.join(host_module.ROOT, "firmware"))
+    import make_programs
+    import pe_host
+
+    w, h = await start(dut)
+
+    class SimLink:
+        def __init__(self):
+            self.begin = resume(h._begin)
+            self.end = resume(h._end)
+            self.byte = resume(h._byte)
+
+        def xfer(self, data):
+            return bytearray(self.byte(v) for v in data)
+
+    programs = make_programs.build()
+    rng = random.Random(12)
+
+    def fcs(data):
+        return list(zlib.crc32(bytes(data)).to_bytes(4, "little"))
+
+    for tx_engine, rx_engine in ((2, 3), (3, 2)):
+        chip = pe_host.Chip(SimLink())
+        await bridge(chip.enable)(0)
+        rx = await bridge(pe_host.EthernetReceiver)(chip, programs, rx_engine)
+        tx = await bridge(pe_host.Ethernet)(chip, programs, tx_engine)
+        assert chip.running == 0b1100
+        assert await bridge(rx.receive)() is None
+
+        sent = [rng.getrandbits(8) for _ in range(400)]
+        heard = [rng.getrandbits(8) for _ in range(300)]
+        capture = cocotb.start_soon(capture_10base_t(w))
+        await bridge(tx.send)(sent)
+        for _ in range(4000):                        # wait for its preamble
+            await ClockCycles(dut.clk, 20)
+            if w.out(6):
+                break
+        assert not capture.done()
+        await send_10base_t(w, manchester_edges(heard + fcs(heard)))
+        assert not capture.done(), "the two frames did not overlap"
+        data, _ = decode_10base_t(await capture)
+        assert data == sent + fcs(sent)
+        assert await bridge(rx.receive)() == (heard, True)
+        assert await bridge(rx.receive)() is None
+
+        async def wire():
+            while True:
+                w.set_in(6, w.out(6))
+                await RisingEdge(dut.clk)
+        loop = cocotb.start_soon(wire())
+        await bridge(tx.send)(sent[:64])
+        for _ in range(200):
+            got = await bridge(rx.receive)()
+            if got:
+                break
+        loop.cancel()
+        w.set_in(6, 0)
+        assert got == (sent[:64], True)
+
+    extra = manchester_edges(heard + fcs(heard), extra_bits=(0, 1))
+    await send_10base_t(w, extra)                    # the driver checks these itself
+    assert await bridge(rx.receive)() == (heard, True)
 
 
 @cocotb.test()

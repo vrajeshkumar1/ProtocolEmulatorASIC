@@ -118,7 +118,8 @@ module pe_regs #(
     output wire [NE-1:0]    prog_we_o,
     output wire [NE-1:0]    prog_re_o,
     output wire [8:0]       prog_addr_o,
-    output wire [31:0]      prog_wdata_o,
+    output wire [1:0]       prog_byte_o,        // which byte of the word
+    output wire [7:0]       prog_wdata_o,
     input  wire [NE*32-1:0] prog_rdata_i
 );
 
@@ -427,28 +428,13 @@ module pe_regs #(
   assign dm_we_o    = {NE{we_i & sel_dmem}} & e_hot;
 
   // ------------------------------------------------------- program memory
-  // A word is four bytes, lowest first. The first three are kept here and
-  // the word is stored when the fourth arrives. The host reaches a program
-  // memory only while its engine is stopped (ENABLE bit clear).
-  logic [23:0] wbuf_q;
-  wire         we_prog = we_i & sel_prog;
-
-  always_ff @(posedge clk or negedge rst_ni) begin
-    if (!rst_ni) begin
-      wbuf_q <= '0;
-    end else if (we_prog) begin
-      case (addr_i[1:0])
-        2'd0:    wbuf_q[7:0]   <= wdata_i;
-        2'd1:    wbuf_q[15:8]  <= wdata_i;
-        2'd2:    wbuf_q[23:16] <= wdata_i;
-        default: ;
-      endcase
-    end
-  end
-
+  // A word is four bytes, lowest first. Each byte is stored as it arrives.
+  // The host reaches a program memory only while its engine is stopped
+  // (ENABLE bit clear).
   assign prog_addr_o  = addr_i[10:2];
-  assign prog_wdata_o = {wdata_i, wbuf_q};
-  assign prog_we_o    = {NE{we_prog & (addr_i[1:0] == 2'd3)}} & e_hot & ~enable_q;
+  assign prog_byte_o  = addr_i[1:0];
+  assign prog_wdata_o = wdata_i;
+  assign prog_we_o    = {NE{we_i & sel_prog}} & e_hot & ~enable_q;
   assign prog_re_o    = {NE{reading_i & sel_prog}} & e_hot & ~enable_q;
 
   logic [7:0] prog_rd;

@@ -158,7 +158,8 @@ module tt_um_vrajeshkumar1_janestreetasic (
 
   wire [NE-1:0]    prog_we, prog_re;
   wire [8:0]       prog_addr;
-  wire [31:0]      prog_wdata;
+  wire [1:0]       prog_byte;
+  wire [7:0]       prog_wdata;
   wire [NE*32-1:0] mem_dout;
 
   // A flag is set or cleared if any engine asks for it.
@@ -241,6 +242,7 @@ module tt_um_vrajeshkumar1_janestreetasic (
       .prog_we_o        (prog_we),
       .prog_re_o        (prog_re),
       .prog_addr_o      (prog_addr),
+      .prog_byte_o      (prog_byte),
       .prog_wdata_o     (prog_wdata),
       .prog_rdata_i     (mem_dout)
   );
@@ -250,7 +252,8 @@ module tt_um_vrajeshkumar1_janestreetasic (
   // engine with a 256-word block leaves the top bit at zero.
   wire [NE-1:0]    eng_ren, eng_wen;
   wire [NE*9-1:0]  eng_addr;
-  wire [NE*32-1:0] eng_din, eng_bm;
+  wire [NE*8-1:0]  eng_din;
+  wire [NE*2-1:0]  eng_byte;
 
   genvar g;
   generate
@@ -303,8 +306,8 @@ module tt_um_vrajeshkumar1_janestreetasic (
           .mem_ren_o        (eng_ren[g]),
           .mem_addr_o       (e_addr),
           .mem_wen_o        (eng_wen[g]),
-          .mem_din_o        (eng_din[g*32 +: 32]),
-          .mem_bm_o         (eng_bm[g*32 +: 32]),
+          .mem_din_o        (eng_din[g*8 +: 8]),
+          .mem_byte_o       (eng_byte[g*2 +: 2]),
           .mem_dout_i       (mem_dout[g*32 +: 32]),
           .tx_push_i        (tx_push[g]),
           .tx_data_i        (tx_data),
@@ -353,8 +356,12 @@ module tt_um_vrajeshkumar1_janestreetasic (
   generate
     for (g = 0; g < NE; g = g + 1) begin : g_mmux
       assign mem_addr[g*9 +: 9]  = enable[g] ? eng_addr[g*9 +: 9] : prog_addr;
-      assign mem_din[g*32 +: 32] = enable[g] ? eng_din[g*32 +: 32] : prog_wdata;
-      assign mem_bm[g*32 +: 32]  = enable[g] ? eng_bm[g*32 +: 32]  : 32'hFFFF_FFFF;
+      // Both sides write one byte at a time: the byte goes to all four byte
+      // positions of the word, and the bit mask lets only one of them through.
+      wire [7:0] wr_data = enable[g] ? eng_din[g*8 +: 8]  : prog_wdata;
+      wire [1:0] wr_byte = enable[g] ? eng_byte[g*2 +: 2] : prog_byte;
+      assign mem_din[g*32 +: 32] = {4{wr_data}};
+      assign mem_bm[g*32 +: 32]  = 32'h0000_00FF << {wr_byte, 3'b000};
     end
   endgenerate
 

@@ -8,8 +8,8 @@ process.
 
 The chip has four small heterogeneous cores designed for bit-level I/O, with instructions
 executing deterministically (2 clock cycles for operations accessing SRAM, 1 for all others) so protocols are
-written as programs: UART, SPI, I2C, a low-speed USB device and a 10BASE-T
-Ethernet transmitter all run on the same hardware, up to four at once. A
+written as programs: UART, SPI, I2C, a low-speed USB device and 10BASE-T
+Ethernet, both ways, all run on the same hardware, up to four at once. A
 host loads the programs over SPI.
 
 The write-up, [`docs/writeup.md`](docs/writeup.md), covers the architecture,

@@ -81,15 +81,25 @@ chip.drive(out=[4])
 chip.push(0, list(b"hello\n"))
 ```
 
-The USB device and the Ethernet transmitter:
+The USB device and Ethernet:
 
 ```python
 from pe_host import USBDevice, Ethernet
 usb = USBDevice(chip, PROGRAMS)         # engine 3, D+ on io4, D- on io5
 eth = Ethernet(chip, PROGRAMS)          # engine 2, TD+ on out6, TD- on out7
 eth.send(frame)                         # 60 to 1,514 bytes, without FCS
+
 packet = usb.packet()                   # (PID and bytes, CRC good) or None
 usb.prepare(0x4B, [0x12, 0x01])         # DATA1 for the next IN token
+```
+
+Ethernet receive uses engine 3 by default, so it takes the place of the USB
+device:
+
+```python
+from pe_host import EthernetReceiver
+rx = EthernetReceiver(chip, PROGRAMS)   # RXD on in6
+frame = rx.receive()                    # (bytes without FCS, FCS good) or None
 ```
 
 `Chip` remembers the engine enables, pin owners and pin drivers it has
@@ -98,7 +108,8 @@ written, so each helper changes only its own engine and pins.
 ## Status
 
 `test_micropython_driver` in `test/test.py` runs `demo.selftest()`, the
-`USBDevice` helper and the `Ethernet` helper against the RTL, with a link that
+`USBDevice` helper and the `Ethernet` helper against the RTL, and
+`test_ethernet_both_ways` the two Ethernet helpers together, with a link that
 moves each SPI byte through the simulated pins. `TTBoardLink`, `PinLink` and
 `SPILink` have not been run on hardware. The AD3 link in `ad3_host.py` has:
 the self-test passes on the FPGA build (`fpga/README.md`).

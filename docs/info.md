@@ -19,7 +19,7 @@ width up to 32 bits.
 
 Protocols are programs, not hardware. The examples in `programs/` are UART
 transmit and receive, an SPI controller, an I2C controller and target, a
-low-speed USB device and a 10BASE-T Ethernet transmitter (5 to 232
+low-speed USB device and a 10BASE-T Ethernet transmitter and receiver (5 to 232
 instructions). All four engines can run different protocols at once. The
 instruction set, the host interface and the pin list are in `docs/spec.md`;
 the design and its verification are described in `docs/writeup.md`.
@@ -63,5 +63,7 @@ load a protocol program; in outline:
   1.5 kohm pull-up from D- to 3.3 V, and series resistors, on a Pmod.
 - 10BASE-T Ethernet transmit (TD+ on `uo_out[6]`, TD- on `uo_out[7]`) needs
   a resistor network and an isolating transformer.
+- 10BASE-T Ethernet receive (`ui_in[6]`) needs a transformer, a termination
+  and a comparator that turns the line into a 3.3 V logic level.
 - UART works with the demo board's USB serial bridge on `ui_in[3]` and
   `uo_out[4]` with no extra parts.
