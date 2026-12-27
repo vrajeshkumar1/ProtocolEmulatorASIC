@@ -18,7 +18,17 @@ are in `docs/decisions.md`.
   `SETUP.md` (first-time setup steps) and `firmware/hwtest.txt` (empty).
 - **Documentation**: the largest cut, on 7 December; see below.
 
-## 26 and 27 December (not yet committed)
+## 27 December, run 8 (not yet committed)
+
+- Changed: `local_build/` replaced with run 8, which meets 60 MHz at all
+  three corners and has no slew violations.
+- Changed: timing statements in `README.md`, `docs/info.md` and the write-up
+  to match. The write-up's paragraph on work in progress and its estimate for
+  conditions between the corners were removed, since both were about the
+  shortfall that is gone.
+- Changed: one comment in `src/config.json`. No setting or RTL changed.
+
+## 26 and 27 December (`265b7d2`, `861ccfd`)
 
 - Added: 10BASE-T receiver (`programs/eth_rx.s`), its host driver
   (`EthernetReceiver` in `firmware/pe_host.py`), a sender model and two

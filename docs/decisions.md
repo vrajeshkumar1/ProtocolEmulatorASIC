@@ -1345,6 +1345,37 @@ only if no wire is routed as badly as `mem_ren[2]` was; the setting does not
 prevent that. Checks that could fail: hold at the fast corner and routing.
 If either does, run 7 stays.
 
+Result (27 Dec 2026): 60 MHz is met at all three corners, for setup and
+hold, with no slew violations. Clean in routing, antenna, DRC and LVS.
+
+| Metric | Run 7 | Run 8 |
+|---|---|---|
+| Slow-corner setup, failing paths | 1 (-0.348 ns) | 0 |
+| Smallest setup slack into a register, slow / typical / fast | -0.35 / 3.46 / 5.13 ns | 0.22 / 4.41 / 5.66 ns |
+| Smallest hold slack, slow / typical / fast | 0.59 / 0.25 / 0.057 ns | 0.49 / 0.19 / 0.019 ns |
+| Slew violations, slow / typical / fast | 161 / 70 / 21 | 0 / 0 / 0 |
+| Capacitance violations, slow / typical / fast | 14 / 14 / 16 | 4 / 4 / 5 |
+| Fanout violations | 140 | 132 |
+| Standard cells | 27,409 | 28,187 |
+| Standard-cell area | 369,675 um2 | 383,934 um2 |
+| Routed wire | 1.812 m | 1.819 m |
+| Power, tool estimate | 10.6 mW | 10.7 mW |
+| Detailed routing | 2 h | 3 h 28 min; clean after pass 52 of its first round |
+
+- The slack figures already include 0.25 ns of clock uncertainty and 5%
+  derating of the delays. The 0.019 ns of hold is what is left after that.
+- The report's worst setup slack reads 0.0000 at every corner. Those are the
+  864 storage latches, which borrow time from the next phase by design; the
+  table gives the worst path into a register instead.
+- Four of the five capacitance violations are memory outputs (`u_mem0` bits
+  2, 3 and 14, `u_mem3` bit 20), at most 0.022 pF over a limit of 0.064 pF.
+  The fifth, at the fast corner only, is 0.002 pF over 0.300 pF.
+- The wire that failed run 7, `mem_ren[2]`, is 19 um long in this layout.
+
+Decision: run 8 replaces run 7 in `local_build/`. The slow-corner and slew
+work ends here; the remaining warnings do not justify another run by
+themselves. All 25 whole-chip tests pass on run 8's netlist.
+
 #### Next steps checked on run 5's data (27 Dec 2026)
 
 Planned item 4 (delay cells on setup-critical paths) is not worth a run any

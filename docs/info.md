@@ -28,8 +28,9 @@ A host loads the programs and exchanges data with the engines over SPI. The
 host needs one dedicated pin (host select). While it is high, every other pin
 is available to the engines.
 
-The design is specified for a 60 MHz clock at typical conditions. At the
-slow process corner (1.08 V, 125 C) its timing allows about 58.7 MHz.
+The design is specified for a 60 MHz clock. The layout meets it at all three
+corners the process provides timing data for: slow (1.08 V, 125 C), typical
+(1.2 V, 25 C) and fast (1.32 V, -40 C).
 
 ## How to test
 

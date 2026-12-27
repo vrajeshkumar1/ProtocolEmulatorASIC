@@ -20,9 +20,7 @@ instruction set, verification, layout and hardware results in one place.
 - **RTL**: complete; passes the single-engine and whole-chip test suites at
   RTL and on the gate-level netlist of the layout.
 - **Layout**: passes routing, antenna, DRC and LVS. Meets 60 MHz at the
-  typical and fast corners; one path limits the slow corner to about 58.7 MHz
-  (writeup, section 6.3). Work on that and on the remaining electrical
-  warnings is ongoing.
+  slow, typical and fast corners (writeup, section 6.3).
 - **FPGA prototype**: the same RTL runs on a PYNQ-Z2 board; the host link,
   self-test and a UART transmitter have been checked with test equipment, others are expected to shortly be too.
   Would have been done before the GDS flow but particularly congested routing for this design, so that was done first to not have

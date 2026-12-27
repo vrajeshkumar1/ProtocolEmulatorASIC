@@ -28,7 +28,7 @@ board, loads programs and exchanges data with the engines over SPI.
 
 The design is laid out on an 8x4 Tiny Tapeout [3] tile in IHP's CMOS5L process
 and passes routing, antenna, DRC and LVS checks. It meets 60 MHz at the
-typical and fast timing corners but not at the slow corner (section 6). The
+slow, typical and fast timing corners (section 6). The
 same RTL (mostly, I'm not making a latch on an FPGA - there's no space to save over a flip-flop doing that) runs on an FPGA board, where the host link and a UART transmitter
 have been checked with test equipment (the rest have not been, mostly because turning on all the equipment and plugging in all the wires is not exactly riveting work, and I'm not lacking for the sort that, at least comparatively, is).
 
@@ -298,7 +298,10 @@ capacitance repair after global routing, once it could see realistic wire
 loads, cut it to 0.5 ns and removed about 70% of the slew and capacitance
 warnings. Making the timing repair at that stage aim for 0.6 ns to spare,
 instead of stopping as soon as its own estimate was met, and simplifying the
-write path of the program memories left one failing path, at 0.35 ns.
+write path of the program memories left one failing path, at 0.35 ns. In the
+last run the slew repair aimed for 30% of the limit instead of 90%. It added
+about 1,100 buffers, which removed every slew violation, and the slow corner
+then met 60 MHz.
 
 The last runs took longer than GitHub's six-hour job limit, so the layout
 is hardened locally with the same Tiny Tapeout flow [12], and the GDS
@@ -306,26 +309,27 @@ workflow publishes the committed result.
 
 ### 6.3 Results and timing
 
-The final layout has no routing, antenna, DRC or LVS violations, and hold
-timing is met at every corner. Setup timing is met at 60 MHz at the typical
-(1.2 V, 25 C) and fast corners.
+The final layout has no routing, antenna, DRC or LVS violations. It meets
+60 MHz, in setup and in hold, at all three corners the process provides
+timing data for:
 
-At the slow corner (1.08 V, 125 C, slow silicon) one path misses by
-0.35 ns, which limits the chip to about 58.7 MHz there. It runs from the
-read output of engine 2's memory block through the instruction decode back
-to the same block's enable input, and contains a wire that the router took
-851 um to lay between points 201 um apart. The memory block alone takes
-6.8 ns from clock to data at that corner. A register after the memory read
-would give a wide margin, but it adds a tick to every instruction and
-changes the timing of every program, so the design is specified for 60 MHz
-at typical conditions. The process provides timing
-data only for these three corners, so intermediate cases, such as slow
-silicon at nominal supply and moderate temperature, cannot be checked
-directly; a rough scaling estimate suggests they would pass.
+| Corner | Smallest setup slack into a register | Smallest hold slack |
+|---|---|---|
+| Slow (1.08 V, 125 C) | 0.22 ns | 0.49 ns |
+| Typical (1.2 V, 25 C) | 4.41 ns | 0.19 ns |
+| Fast (1.32 V, -40 C) | 5.66 ns | 0.02 ns |
 
-Work in progress (`docs/decisions.md`) is reducing the slow-corner shortfall
-and the remaining electrical design-rule warnings (fanout, slew and
-capacitance) through flow settings, without changing instruction timing.
+These figures are what remains after 0.25 ns of clock uncertainty and a 5%
+allowance on delays. At the slow corner the tightest setup paths start at
+the read output of engine 2's memory block, which alone takes 6.8 ns from
+clock to data there, and run through the instruction decode. A register
+after the memory read would have given a wide margin, but it adds a tick to
+every instruction and changes the timing of every program, so the margin was
+found in the layout instead.
+
+No slew violations remain. The tools still warn about capacitance at five
+pins, four of them outputs of memory blocks, and about 132 nets with more
+loads than the flow's guideline.
 
 ## 7. Use of AI tools
 
