@@ -10,7 +10,7 @@ Every model works on a Wires object (host.py), which gives it:
     out(n)             level of output pin n
 """
 
-from cocotb.triggers import ClockCycles, RisingEdge
+from cocotb.triggers import ClockCycles, RisingEdge, Timer
 
 # ------------------------------------------------------------------- UART
 
@@ -519,3 +519,129 @@ async def send_10base_t(w, edges, pin=6, half_ns=50.0, jitter_ns=0.0, rng=None):
         if wait > 0:
             await Timer(wait, "ps")
         w.set_in(pin, level)
+
+
+class PIOModel:
+    """Stands in for MicroPython's rp2 module: runs the PIO program of
+    firmware/eth_stream.py, one instruction per RP2350 clock, against the
+    chip's pins. Only what that program uses. Pin inputs pass the PIO's two
+    synchroniser flip-flops; extra_ns delays them further, to find out how
+    late the source may answer."""
+
+    OUT_LOW, SHIFT_RIGHT, JOIN_TX = 0, 1, 2
+
+    class _Ins:
+        def __init__(self, op, *args):
+            self.op, self.args, self.side_v, self.delay = op, args, None, 0
+
+        def side(self, v):
+            self.side_v = v
+            return self
+
+        def __getitem__(self, n):
+            self.delay = n
+            return self
+
+    def __init__(self):
+        self.PIO = self                              # rp2.PIO.OUT_LOW and so on
+
+    def asm_pio(self, **settings):
+        assert settings["out_shiftdir"] == self.SHIFT_RIGHT
+        assert settings["fifo_join"] == self.JOIN_TX
+
+        def assemble(f):
+            import types
+            code, labels = [], {}
+
+            def op(name):
+                def add(*args):
+                    code.append(self._Ins(name, *args))
+                    return code[-1]
+                return add
+            names = {n: n for n in ("pins", "null", "x", "x_dec", "pin", "block", "noblock",
+                                    "ifempty")}
+            names.update({n: op(n) for n in ("pull", "out", "mov", "wait", "jmp")})
+            names.update(invert=lambda v: ("invert", v), wrap=lambda: None, wrap_target=lambda: None,
+                         label=lambda n: labels.__setitem__(n, len(code)))
+            types.FunctionType(f.__code__, names)()
+            assert len(code) <= 32 and all(i.side_v is not None for i in code)
+            return code, labels
+        return assemble
+
+    class StateMachine:
+        def __init__(self, program, w, valid=3, req=5, clock_ns=1000 / 150, extra_ns=0.0):
+            self.code, self.labels = program
+            self.w, self.valid, self.req = w, valid, req
+            self.clock_ns, self.extra_ns = clock_ns, extra_ns
+            self.fifo, self.running, self.waited = [], False, 0
+            self.pc = self.x = self.osr = 0
+            self.left, self.wait_for = 0, 0
+
+        # What the driver calls.
+        def active(self, on):
+            self.running = bool(on)
+
+        def restart(self):
+            self.pc = self.left = self.wait_for = 0
+
+        def tx_fifo(self):
+            return min(8, len(self.fifo))
+
+        def exec(self, instruction):
+            assert instruction == "pull(noblock)"
+            self.fifo.pop(0)
+
+        def put(self, words):
+            self.fifo += list(words)
+
+        # The state machine itself.
+        async def run(self):
+            taps = [0] * (3 + round(self.extra_ns / self.clock_ns))
+            while True:
+                await Timer(round(self.clock_ns * 1000), "ps")
+                taps = [self.w.out(self.req)] + taps[:-1]
+                if not self.running:
+                    continue
+                if self.wait_for:                    # delay after an instruction
+                    self.wait_for -= 1
+                    continue
+                self.step(taps[-1])
+
+        def data(self, value):
+            for n in range(4):
+                self.w.set_in(self.valid + 1 + n, (value >> n) & 1)
+
+        def step(self, req):
+            i = self.code[self.pc]
+            if (self.w.ui >> self.valid) & 1 != i.side_v:
+                self.w.set_in(self.valid, i.side_v)  # also while stalled
+            to = self.pc + 1
+            if i.op == "pull":
+                if "ifempty" not in i.args or not self.left:
+                    if not self.fifo:
+                        self.waited += 1
+                        return
+                    self.osr, self.left = self.fifo.pop(0), 32
+            elif i.op == "out":
+                dest, n = i.args
+                value = self.osr & ((1 << n) - 1)
+                self.osr >>= n
+                self.left = max(0, self.left - n)
+                if dest == "pins":
+                    self.data(value)
+                else:
+                    self.x = value
+            elif i.op == "mov":
+                assert i.args[0] == "pins"
+                self.data(0 if i.args[1] == "null" else 15)
+            elif i.op == "wait":
+                assert i.args[1:] == ("pin", 0)
+                if req != i.args[0]:
+                    return
+            elif i.op == "jmp":
+                assert i.args[0] == "x_dec"
+                if self.x:
+                    to = self.labels[i.args[1]]
+                self.x = (self.x - 1) & 0xFFFFFFFF
+            self.pc = to % len(self.code)
+            self.wait_for = i.delay

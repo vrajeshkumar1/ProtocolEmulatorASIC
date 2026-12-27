@@ -12,6 +12,8 @@
   "MAX_FANOUT_CONSTRAINT": 8,
   "//postgrt": "Repairs after global routing, using parasitics from the global routes. Timing repair (OpenROAD.ResizerTimingPostGRT) has been on since run 2b. Slew, capacitance and fanout repair (OpenROAD.RepairDesignPostGRT) was tried in run 2a and made no changes, but that was before LAYERS_RC; run 5 (13 Dec 2026) turns it on again, since the repair after placement is otherwise the only one and run 2c ended with 366 slew violations at the slow corner. See docs/decisions.md.",
   "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "//postgrtslew": "How far below the slew limit the repair after global routing aims (default 10%). At 10% it left single small gates driving the memory blocks' data and mask inputs across the block, 66 of run 7's 70 slew violations at the typical corner. At 70% none were left at that corner in a local trial of this step (run 8, 27 Dec 2026). See docs/decisions.md.",
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 70,
   "RUN_POST_GRT_RESIZER_TIMING": true,
   "//rc": "Run 2c (7 Dec 2026): wire RC used by every estimate before sign-off. LibreLane's default takes it from the tech LEF, which gives about half the wire capacitance that sign-off extraction (OpenRCX) finds: on run 2b's routed design, global-route estimates total 197 pF against 360 pF in the sign-off SPEF, median ratio 1.92 per net. With capacitance scaled by 1.85 the estimate gives 365 pF and a slow-corner WNS of -3.85 ns against -4.38 ns at sign-off, instead of -0.17 ns. Resistance is left at the LEF values (doubling it moved WNS by 0.04 ns). Resistance is the LEF-derived default and capacitance 1.85 times it, in kOhm and pF per um; see docs/decisions.md.",
   "LAYERS_RC": {

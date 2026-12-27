@@ -11,7 +11,7 @@ are in `docs/decisions.md`.
   program writes was removed (below).
 - **Tests**: no protocol or whole-chip test has been removed. The two that
   went on 12 November tested the memory probe that the engines replaced.
-  Counts have only gone up, to 23 whole-chip tests.
+  Counts have only gone up, to 25 whole-chip tests.
 - **Layout settings**: no setting present in the first routed layout
   (18 November) has been removed.
 - **Files**: three deleted in total: `src/project.v` (template example),
@@ -23,6 +23,9 @@ are in `docs/decisions.md`.
 - Added: 10BASE-T receiver (`programs/eth_rx.s`), its host driver
   (`EthernetReceiver` in `firmware/pe_host.py`), a sender model and two
   whole-chip tests (21 to 23).
+- Added: streaming 10BASE-T transmitter (`programs/eth_tx_stream.s`), the
+  RP2350's side of it (`firmware/eth_stream.py`), a model of the PIO in
+  `test/models.py` and `test_ethernet_stream` (24 whole-chip tests).
 - Changed: the driver's `Ethernet` helper can also run on engine 3, and
   refuses a frame that is too long for the engine. Default behaviour is the
   same.
@@ -32,8 +35,12 @@ are in `docs/decisions.md`.
   after run 6 failed, and `GRT_RESIZER_SETUP_SLACK_MARGIN` added at 0.6.
 - Changed: program memory is written one byte at a time (`src/pe_regs.sv`,
   `src/project.sv`, `src/pe_engine.sv`; test bench
-  `test/engine/tb_engine.sv` and `docs/spec.md` to match). `local_build/` is
-  still run 5, from before this change.
+  `test/engine/tb_engine.sv` and `docs/spec.md` to match).
+- Added: `test_single_byte_writes` (25 whole-chip tests).
+- Changed: `local_build/` replaced with run 7, which has the change above;
+  slow-corner figures in `README.md`, `docs/info.md` and the write-up.
+- Changed: `src/config.json` for run 8: `GRT_DESIGN_REPAIR_MAX_SLEW_PCT`
+  added at 70.
 - Removed: `wbuf_q`, the 24-bit buffer that change replaces. Nothing else.
 
 ## 26 December (`8785d7c`)

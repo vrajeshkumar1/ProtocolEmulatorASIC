@@ -17,7 +17,7 @@ from host import (ATTN_MASK, CTRL, DRIVE_OUT, E_CFG, E_CRC_POLY, E_CRC_WIDTH, E_
                   OPEN_DRAIN, OWNER_OUT, ST_HALTED, ST_ILLEGAL, ST_RUNNING, ST_RX_EMPTY,
                   ST_RX_FULL, ST_STALLED, ST_TX_EMPTY, ST_TX_FULL, STATUS, Host, Wires,
                   dmem, ereg, prog, report)
-from models import (I2CControllerModel, I2CTargetModel, USBLowSpeedHostModel, capture_10base_t,
+from models import (I2CControllerModel, I2CTargetModel, PIOModel, USBLowSpeedHostModel, capture_10base_t,
                     decode_10base_t, link_pulses, manchester_edges, send_10base_t, spi_target,
                     usb_data, usb_token)
 
@@ -343,6 +343,28 @@ async def test_memory_block_data(dut):
         assert (await h.collect_words(e, 5))[1] == 0xA5
         await h.wait_halt(e)
         await h.enable(0)
+
+
+@cocotb.test()
+async def test_single_byte_writes(dut):
+    """A program byte written alone is stored and the rest of its word keeps
+    its value, on every engine; a write to a running engine is ignored."""
+    w, h = await start(dut)
+    for e in range(4):
+        await h.load(e, "loop: jmp loop")
+        want = [1, 2, 3, 4, 5, 6, 7, 8]
+        await h.write(prog(e, 60), want)
+        for i, v in ((2, 0xA2), (0, 0xA0), (7, 0xA7), (5, 0xA5)):
+            await h.write(prog(e, 60) + i, v)
+            want[i] = v
+            assert await h.read(prog(e, 60), 8) == want, f"engine {e}, byte {i}"
+        await h.write(prog(e, 60) + 3, [0x91, 0x92])     # across two words
+        want[3:5] = [0x91, 0x92]
+        assert await h.read(prog(e, 60), 8) == want
+        await h.enable(1 << e)
+        await h.write(prog(e, 60) + 1, 0xEE)
+        await h.enable(0)
+        assert await h.read(prog(e, 60), 8) == want
 
 
 @cocotb.test()
@@ -826,6 +848,88 @@ async def test_ethernet_both_ways(dut):
     extra = manchester_edges(heard + fcs(heard), extra_bits=(0, 1))
     await send_10base_t(w, extra)                    # the driver checks these itself
     assert await bridge(rx.receive)() == (heard, True)
+
+
+@cocotb.test()
+async def test_ethernet_stream(dut):
+    """eth_tx_stream.s with firmware/eth_stream.py: the RP2350's PIO program
+    (in a model of the PIO) feeds frames through in3..in7 while they are
+    sent. Frames follow each other with the 9.6 us gap of the standard while
+    the host talks to the chip over SPI; a source that runs dry leaves a
+    frame with a wrong FCS, and both sides start again afterwards."""
+    import os
+    import sys
+    import zlib
+    import host as host_module
+    from cocotb._bridge import bridge, resume
+    from cocotb.simtime import get_sim_time
+    sys.path.insert(0, os.path.join(host_module.ROOT, "firmware"))
+    import make_programs
+    import pe_host
+    pio = PIOModel()
+    sys.modules["rp2"] = pio
+    sys.modules.pop("eth_stream", None)
+    import eth_stream
+
+    w, h = await start(dut)
+
+    class SimLink:
+        def __init__(self):
+            self.begin = resume(h._begin)
+            self.end = resume(h._end)
+            self.byte = resume(h._byte)
+
+        def xfer(self, data):
+            return bytearray(self.byte(v) for v in data)
+
+    async def receive():
+        """-> (frame, FCS as received, start time in clocks)"""
+        samples = await capture_10base_t(w)
+        t = get_sim_time("ns") / CLOCK_NS - len(samples) + 1
+        data, tp_idl = decode_10base_t(samples)
+        assert 15 <= tp_idl <= 22, f"TP_IDL {tp_idl} clocks"
+        return data[:-4], data[-4:], t
+
+    def fcs(data):
+        return list(zlib.crc32(bytes(data)).to_bytes(4, "little"))
+
+    programs = make_programs.build()
+    rng = random.Random(14)
+    chip = pe_host.Chip(SimLink())
+    for engine, lengths in ((2, (60, 1514, 61, 62, 63)), (3, (60, 60, 200))):
+        await bridge(chip.enable)(0)
+        sm = pio.StateMachine(eth_stream.nibble_source, w)
+        clock = cocotb.start_soon(sm.run())
+        eth = await bridge(eth_stream.EthernetStream)(chip, programs, sm, engine)
+        frames = [[rng.getrandbits(8) for _ in range(n)] for n in lengths]
+        eth.send(frames)
+        poll = cocotb.start_soon(bridge(lambda: [eth.failed() for _ in range(20)])())
+        last_end = None
+        for frame in frames:
+            data, check, t = await receive()
+            assert data == frame and check == fcs(frame), f"engine {engine}, {len(frame)} bytes"
+            if last_end is not None:
+                gap = round(t - last_end)            # 96 bit times = 576 clocks
+                assert 576 <= gap <= 582, f"gap {gap} clocks"
+            last_end = t + (8 + len(frame) + 4) * 48
+        assert not any(await poll)
+
+        # The source runs dry after 32 of 100 bytes.
+        frame = [rng.getrandbits(8) for _ in range(100)]
+        words = eth_stream.pack([frame])
+        eth.send_words(words[:9])
+        data, check, _ = await receive()
+        assert data == frame[:32] and check != fcs(data)
+        eth.send_words(words[9:])                    # too late
+        await ClockCycles(dut.clk, 1000)
+        assert await bridge(eth.failed)()
+        await bridge(eth.restart)()
+        assert not await bridge(eth.failed)()
+        eth.send([frame, frame[:10]])
+        for want in (frame, frame[:10] + [0] * 50):
+            data, check, _ = await receive()
+            assert data == want and check == fcs(want)
+        clock.cancel()
 
 
 @cocotb.test()

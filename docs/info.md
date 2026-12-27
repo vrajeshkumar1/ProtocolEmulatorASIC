@@ -29,7 +29,7 @@ host needs one dedicated pin (host select). While it is high, every other pin
 is available to the engines.
 
 The design is specified for a 60 MHz clock at typical conditions. At the
-slow process corner (1.08 V, 125 C) its timing allows about 47.5 MHz.
+slow process corner (1.08 V, 125 C) its timing allows about 58.7 MHz.
 
 ## How to test
 
@@ -63,6 +63,9 @@ load a protocol program; in outline:
   1.5 kohm pull-up from D- to 3.3 V, and series resistors, on a Pmod.
 - 10BASE-T Ethernet transmit (TD+ on `uo_out[6]`, TD- on `uo_out[7]`) needs
   a resistor network and an isolating transformer.
+- The streaming Ethernet transmitter also needs a data source on
+  `ui_in[3..7]` that follows `uo_out[5]`; the demo board's RP2350 can be it
+  (`firmware/eth_stream.py`).
 - 10BASE-T Ethernet receive (`ui_in[6]`) needs a transformer, a termination
   and a comparator that turns the line into a 3.3 V logic level.
 - UART works with the demo board's USB serial bridge on `ui_in[3]` and

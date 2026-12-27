@@ -399,6 +399,28 @@ chip (transformer and comparator).
 All 23 whole-chip tests pass in RTL simulation, on the FPGA source set and on
 the run 5 netlist. Not tested: a real line, or any receiver circuit in front of `in6`.
 
+### Streaming Ethernet transmitter (27 Dec 2026)
+
+`programs/eth_tx_stream.s` is the example of feeding an engine faster than
+the SPI link can. No hardware changed.
+
+| Finding or decision | Reason or evidence |
+|---|---|
+| Data comes in on `in4..in7`, with a valid mark on `in3` | `in0` to `in2` belong to the SPI link. Five neighbouring pins let one RP2350 state machine drive them all, and one `mov` reads them together |
+| The engine asks for each four bits by changing `out5` | Two pin reads and two changes per byte fit in the ticks between line changes; the side-set bits are taken by TD+ and TD- |
+| The checksum runs over the bits as they are sent | Nothing is stored. The FCS is ready at the last bit of the data, and a second set of eight bit blocks sends it |
+| The end of a frame is marked in the data (valid low, data 0000), without a length | The host is not involved per frame, and the frame length has no limit in the program |
+| "No data yet" is valid low with data 1111. It ends the frame with a wrong FCS and halts the engine | The engine cannot pause inside a frame. Without the distinction, a late source would produce a cut-off frame that looks correct |
+| Gap between frames: exactly 576 clocks, 9.6 us | Measured in simulation; the 96 bit times of the standard |
+| At 150 MHz the source could answer 270 ns later than it does; at 280 ns frames failed | Simulation with a model of the PIO. An answer later than this is not detected: the old four bits are read again |
+| 208 of 256 words | Fits engine 3 as well as engine 2 |
+
+The RP2350's side (`firmware/eth_stream.py`) follows the MicroPython
+documentation of `rp2` and the pin map of the demo board, version 3, in Tiny
+Tapeout's firmware. `test_ethernet_stream` passes in RTL simulation, on the
+FPGA source set and on the run 5 netlist, on engines 2 and 3. Not tested: a
+real RP2350, or a real line.
+
 ## Slow-corner and electrical-violation work (from 6 Dec 2026)
 
 Aim: reduce the slow-corner setup failure and clear the max-fanout, max-slew
@@ -1266,6 +1288,62 @@ and routing. The placement is new, so run 5's clean routing does not carry
 over. Until run 7 is in, `local_build/` is run 5, built from the source
 before this change (`8785d7c`). If run 7 fails, either the source goes back
 to that or another run is needed.
+
+Result (27 Dec 2026): completed, clean in routing, antenna, DRC and LVS.
+
+| Metric | Run 5 | Run 7 |
+|---|---|---|
+| Slow-corner setup, worst path | -0.505 ns | -0.348 ns |
+| Slow-corner setup, total / failing paths | -18.3 ns / 104 | -0.35 ns / 1 |
+| Highest clock at the slow corner | 58.2 MHz | 58.7 MHz |
+| Fast-corner hold, worst path | +0.027 ns | +0.057 ns |
+| Slew violations, slow / typical / fast | 115 / 22 / 13 | 161 / 70 / 21 |
+| Capacitance violations, slow / typical / fast | 23 / 24 / 24 | 14 / 14 / 16 |
+| Fanout violations | 150 | 140 |
+| Standard-cell area | 373,788 um2 | 369,675 um2 |
+| Routed wire | 1.901 m | 1.812 m |
+| Power, tool estimate | 10.4 mW | 10.6 mW |
+| Detailed routing | clean after pass 53 of its first round | clean after pass 41 of its first round; 2 h in all |
+
+- The failing path starts and ends at `u_mem2` and ends at its enable input.
+  One wire on it, `mem_ren[2]`, joins two points 201 um apart but was routed
+  over 851 um. The gate driving it takes 2.0 ns; the estimate before detailed
+  routing had 0.56 ns and more than 2 ns to spare on this path. Without the
+  detour no path would fail.
+- The expected drop in slew violations did not happen. Each data line now
+  feeds four pins of a memory block and each mask line eight, often from a
+  single gate of the smallest size, so one weak gate is counted at every pin.
+  66 of the 70 at the typical corner are such pins. The repair after global
+  routing saw them, but added a buffer only at the far end.
+
+Decision: run 7 replaces run 5 in `local_build/`. Setup, hold, capacitance,
+area and wire are better, and the source and the layout match again. The
+slew count is the one figure that is worse; run 8 addresses it.
+`test_single_byte_writes` is now in `test/test.py`; all 25 whole-chip tests
+pass on run 7's netlist.
+
+#### Run 8: `GRT_DESIGN_REPAIR_MAX_SLEW_PCT` 70 (set 27 Dec 2026)
+
+One change: the slew and capacitance repair after global routing aims for
+30% of the slew limit instead of 90%. Tried locally on run 7's database,
+repeating that step and the timing repair after it. All figures use wire
+estimated from the global routes:
+
+| Measure after both repairs | 10% (run 7) | 70% |
+|---|---|---|
+| Slew violations, slow / typical | 109 / 97 | 3 / 0 |
+| Worst slow-corner path from a memory block | 0.82 ns spare | 0.55 ns spare |
+| Fast-corner hold, worst path (estimate) | -0.29 ns | -0.28 ns |
+| Cells | 27,376 | 28,068 |
+| Global-route wire | 2.334 m | 2.342 m |
+| Global-route overflow | 0 | 0 |
+
+At 50% there were 44 / 42 left after the first of the two steps.
+
+Expected movement: most slew violations gone. The slow corner meets 60 MHz
+only if no wire is routed as badly as `mem_ren[2]` was; the setting does not
+prevent that. Checks that could fail: hold at the fast corner and routing.
+If either does, run 7 stays.
 
 #### Next steps checked on run 5's data (27 Dec 2026)
 

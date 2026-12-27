@@ -131,6 +131,7 @@ idle levels.
 | `i2c_controller.s`, `i2c_target.s` | I2C controller and target | The target runs at 400 kHz with a 16-byte register map |
 | `usb_ls_device.s` | Low-speed USB device | Engine 3; described below |
 | `eth_tx.s`, `eth_rx.s` | 10BASE-T transmitter and receiver | Engines 2 and 3, either way round; described below |
+| `eth_tx_stream.s` | 10BASE-T transmitter fed through the input pins | Engine 2 or 3; described below |
 
 The USB device shows how much of a protocol an engine can do on its own. It
 recovers the bit clock from the data transitions, undoes NRZI coding and bit
@@ -147,6 +148,16 @@ preamble, frame and FCS in Manchester code, followed by the end-of-frame
 pulse and periodic link pulses while idle [6], [7]. At 60 MHz a 10 Mbit/s
 bit is six clocks, so the bit loop is unrolled and every half-bit edge lands
 on its exact clock.
+
+A second transmitter, `eth_tx_stream.s`, stores no frame. A source outside
+the chip hands it four bits at a time on five input pins, and one output pin
+asks for the next four. The program reads the pins and computes the frame
+check sequence in the ticks left over between line changes, so frames can
+follow each other at the full 10 Mbit/s with the standard's 9.6 us between
+them, faster than the SPI link could supply them. On the demo board the
+source is one of the RP2350's PIO state machines
+(`firmware/eth_stream.py`). If it runs out of data inside a frame, the frame
+ends with a wrong check sequence, so that a receiver drops it.
 
 The Ethernet receiver runs on another engine at the same time. Manchester
 code changes level in the middle of every bit, and sometimes between bits
@@ -178,8 +189,9 @@ small FIFOs and their memory block, and the SPI host link moves under
 Ethernet transmitter does with a whole frame, but a continuous stream faster
 than the host link, such as back-to-back Ethernet frames or video, cannot be
 fed through it. Because an engine can read a group of input pins in one
-instruction, a faster source wired to spare inputs could feed it directly
-without any change to the chip; no program for this has been written yet.
+instruction, a faster source wired to spare inputs can feed it directly, as
+`eth_tx_stream.s` shows. This serves one engine at a time, since the source
+needs five of the seven spare inputs.
 
 ## 5. Verification
 
@@ -194,7 +206,7 @@ Verification uses cocotb [8] and Icarus Verilog at four levels:
 | Gate level | The whole-chip tests on the netlist from the final layout |
 | FPGA sources | The whole-chip tests on the source set the FPGA build uses |
 
-All 19 single-engine and 23 whole-chip tests pass at every level that
+All 19 single-engine and 25 whole-chip tests pass at every level that
 applies.
 
 Protocols are checked against models of the device at the other end of the
@@ -284,7 +296,9 @@ result. Setting the capacitance per layer to match the extraction cut the
 slow-corner shortfall from 4.2 ns to 1.6 ns. Repeating the slew and
 capacitance repair after global routing, once it could see realistic wire
 loads, cut it to 0.5 ns and removed about 70% of the slew and capacitance
-warnings.
+warnings. Making the timing repair at that stage aim for 0.6 ns to spare,
+instead of stopping as soon as its own estimate was met, and simplifying the
+write path of the program memories left one failing path, at 0.35 ns.
 
 The last runs took longer than GitHub's six-hour job limit, so the layout
 is hardened locally with the same Tiny Tapeout flow [12], and the GDS
@@ -296,14 +310,15 @@ The final layout has no routing, antenna, DRC or LVS violations, and hold
 timing is met at every corner. Setup timing is met at 60 MHz at the typical
 (1.2 V, 25 C) and fast corners.
 
-At the slow corner (1.08 V, 125 C, slow silicon) the worst path misses by
-0.5 ns, which limits the chip to about 58 MHz there. All 104 failing paths
-start at a memory block's read output, nearly all at the blocks of engines
-2 and 3, and run through the instruction decode that follows. Engine 3's
-256-word block alone takes 5.3 ns from clock to data at that corner. Closing it at 60 MHz
-would need a register after the memory read, which adds a tick to every
-instruction and changes the timing of every program, so the design is
-specified for 60 MHz at typical conditions. The process provides timing
+At the slow corner (1.08 V, 125 C, slow silicon) one path misses by
+0.35 ns, which limits the chip to about 58.7 MHz there. It runs from the
+read output of engine 2's memory block through the instruction decode back
+to the same block's enable input, and contains a wire that the router took
+851 um to lay between points 201 um apart. The memory block alone takes
+6.8 ns from clock to data at that corner. A register after the memory read
+would give a wide margin, but it adds a tick to every instruction and
+changes the timing of every program, so the design is specified for 60 MHz
+at typical conditions. The process provides timing
 data only for these three corners, so intermediate cases, such as slow
 silicon at nominal supply and moderate temperature, cannot be checked
 directly; a rough scaling estimate suggests they would pass.

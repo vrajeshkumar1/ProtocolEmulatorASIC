@@ -15,6 +15,7 @@ exchanges with the host.
 | `i2c_target.s` | I2C target | any | 16-byte register map; tested at 400 kHz |
 | `usb_ls_device.s` | Low-speed USB device | 3 | Needs the CRC unit and the larger FIFOs |
 | `eth_tx.s` | 10BASE-T transmit | 2 or 3 | Needs the CRC unit; frames up to 1,514 bytes on engine 2, 492 on engine 3 |
+| `eth_tx_stream.s` | 10BASE-T transmit, data from the input pins | 2 or 3 | Needs the CRC unit; back-to-back frames, none stored |
 | `eth_rx.s` | 10BASE-T receive | 3 or 2 | Needs the CRC unit; frames up to 636 bytes on engine 3, full size on engine 2 |
 
 The programs range from 5 to 232 instructions. Each starts by setting the
@@ -57,6 +58,16 @@ At 60 MHz each 10 Mbit/s bit is six clocks, so the bit loop is unrolled to
 put every half-bit edge on its exact clock. 10BASE-T requires the clock to
 be within 0.01% of 60 MHz, and the line needs a resistor network and an
 isolating transformer outside the chip.
+
+`eth_tx_stream.s` sends the same signal on the same pins but takes the data
+from `in4` to `in7` while it sends, four bits at a time. `in3` marks valid
+data and `out5` changes level each time the next four bits are wanted, once
+every 400 ns. Nothing is stored, so frames follow each other with only the
+9.6 us gap of the standard. In simulation a source modelled on the RP2350's
+PIO at 150 MHz could answer 270 ns later than it does and still be read
+correctly. The handshake is described at the top of the file, and
+`firmware/eth_stream.py` is the RP2350's side. It uses `in6`, so `eth_rx.s`
+has to be moved to another input to run beside it.
 
 `eth_rx.s` is the receiver, on `in6`. It finds the preamble, takes each bit
 just after the change in its middle, checks the frame check sequence as the
